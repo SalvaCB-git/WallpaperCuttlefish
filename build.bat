@@ -13,6 +13,6 @@ set FLAGS=-std=c++17 -Os -flto -s -static -municode -mwindows -Wall -Wextra -Wno
 for %%R in (main player) do windres -I src src\%%R.rc bin\%%R.o || exit /b 1
 g++ %FLAGS% src\main.cpp bin\main.o -o %APP%.exe -lgdi32 -ladvapi32 -ldwmapi || exit /b 1
 g++ %FLAGS% src\player.cpp bin\player.o -o %APP%.Player.exe ^
- -lgdi32 -ldwmapi -ld3d11 -ldxgi -ldcomp -lmfplat -lmfreadwrite -lmfuuid -lole32 -luuid || exit /b 1
+ -lgdi32 -ld3d11 -ldxgi -ldcomp -lmfplat -lmfreadwrite -lmfuuid -lole32 -luuid || exit /b 1
 del /q bin\*.o
 for %%F in (%APP%*) do echo %%~nxF  %%~zF bytes

@@ -5,7 +5,6 @@
 #include "common.h"
 #include <d3d11_4.h>
 #include <dcomp.h>
-#include <dwmapi.h>
 #include <dxgi1_3.h>
 #include <mfapi.h>
 #include <mferror.h>
@@ -240,9 +239,9 @@ HRESULT Screen::Play() {
     Log("monitor %d: %u frames, %u late", index, frames, late);
     pos = shown;
     TRY(PaintStill());
-    DWORD_PTR ignored;                    // the picture has to be there before the video goes away
+    DWORD_PTR ignored;
     SendMessageTimeoutW(g_resident, WM_PLAYER_STOPPED, index, static_cast<LPARAM>(shown / 10000), SMTO_ABORTIFHUNG, 1000, &ignored);
-    DwmFlush();
+    Sleep(100);                           // the picture has to be on screen before the video goes away; DwmFlush only waits for one monitor
     return S_OK;
 }
 
