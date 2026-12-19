@@ -147,7 +147,9 @@ static void MoveKey(const wchar_t* from, const wchar_t* to) {
     RegDeleteTreeW(HKEY_CURRENT_USER, to);
     if (RegOpenKeyExW(HKEY_CURRENT_USER, from, 0, KEY_READ, &a)) return;
     RegCreateKeyExW(HKEY_CURRENT_USER, to, 0, nullptr, 0, KEY_ALL_ACCESS, nullptr, &b, nullptr);
-    RegCopyTreeW(a, nullptr, b); RegCloseKey(a); RegCloseKey(b);
+    const LSTATUS copied = RegCopyTreeW(a, nullptr, b);
+    RegCloseKey(a); RegCloseKey(b);
+    if (copied) { puts("cannot save the settings"); exit(1); }
     RegDeleteTreeW(HKEY_CURRENT_USER, from);
 }
 static void Finish() {                    // everything as it was
@@ -240,6 +242,8 @@ int wmain(int argc, wchar_t** argv) {
         }
         return TRUE; }, 0);
     for (int i = 0; i < g_windowCount; i++) ShowWindowAsync(g_windows[i].h, SW_SHOWMINNOACTIVE);
+    HKEY left;                            // a test that did not finish: those are the real settings
+    if (!RegOpenKeyExW(HKEY_CURRENT_USER, kBackup, 0, KEY_READ, &left)) { RegCloseKey(left); MoveKey(kBackup, kAppKey); }
     MoveKey(kAppKey, kBackup);
     Sleep(1500);
     g_input = LastInput();
@@ -314,6 +318,9 @@ int wmain(int argc, wchar_t** argv) {
     SetVideo(last, L"C:\\nothing here.mp4"); g_app = Run(L"--debug"); Pump(3000);
     Check(Same(original[last], Look(last)), "that monitor keeps Windows' wallpaper");
     if (g_n > 1) Check(Moving(0), "the other one plays");
+    SetVideo(last, g_bad); Exit(); CloseHandle(g_app); g_app = Run(L"--debug"); Pump(2000);
+    CopyFileW(g_video, g_bad, FALSE); Cover(last, true); Pump(600); Cover(last, false); Pump(1500);
+    Check(Moving(last), "a file that can be played later is tried again");
     Finish();
     return 0;
 }

@@ -8,14 +8,16 @@
 constexpr wchar_t kAppKey[]      = L"Software\\" APP;
 constexpr wchar_t kMonitorsKey[] = L"Software\\" APP L"\\Monitors";   // value name = MonitorId, data = path of the video
 
-// Player -> resident. Monitors are always numbered in the order of the player's command line.
+constexpr int kMaxMonitors = 8;
+
+// Player -> resident. The still window says which monitor it is: a late message from a previous player matches none.
 enum : UINT {
     WM_PLAYER_READY = WM_APP + 10,        // wp = window that takes the commands
-    WM_PLAYER_FIRST,                      // wp = monitor: its first frame is on screen
-    WM_PLAYER_STOPPED,                    // wp = monitor, lp = position in ms: its last frame is painted on the still window
-    WM_PLAYER_FAILED,                     // wp = monitor, lp = HRESULT: that video cannot be played
+    WM_PLAYER_FIRST,                      // wp = still window: its first frame is on screen
+    WM_PLAYER_STOPPED,                    // wp = still window, lp = position in ms: the last frame is painted on it
+    WM_PLAYER_FAILED,                     // wp = still window, lp = HRESULT: that video cannot be played
     // Resident -> player
-    WM_PLAYER_CMD,                        // wp = monitor, lp = Command
+    WM_PLAYER_CMD,                        // wp = monitor, in the order of the player's command line, lp = Command
 };
 enum Command { CMD_RUN, CMD_HOLD, CMD_STOP };     // hold: no frames, ready to go on. Stop: memory released too
 

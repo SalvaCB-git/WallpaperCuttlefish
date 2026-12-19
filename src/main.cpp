@@ -8,7 +8,6 @@
 constexpr UINT kSettleMs = 100;           // events come in bursts: look at once, and again when they settle
 constexpr UINT kHoldMs   = 250;           // out of view for this long: no more frames
 constexpr UINT kStopMs   = 5000;          // and for this long: no more memory
-constexpr int  kMaxMonitors = 8;
 // GUID_CONSOLE_DISPLAY_STATE and GUID_POWER_SAVING_STATUS: MinGW cannot link them.
 constexpr GUID kDisplayState = {0x6fe69556, 0x704a, 0x47a0, {0x8f, 0x24, 0xc2, 0x8d, 0x93, 0x6f, 0xda, 0x47}};
 constexpr GUID kSaverStatus = {0xe00958c0, 0xc213, 0x4ace, {0xac, 0x77, 0xfe, 0xcc, 0xed, 0x2e, 0xee, 0xa5}};
@@ -16,14 +15,14 @@ constexpr GUID kSaverStatus = {0xe00958c0, 0xc213, 0x4ace, {0xac, 0x77, 0xfe, 0x
 enum : UINT_PTR { TM_SETTLE = 1, TM_REBUILD, TM_RETRY, TM_HOLD = 10, TM_STOP = 20 };   // the last two: + monitor
 
 struct Monitor {
-    wchar_t id[128], file[MAX_PATH];
+    wchar_t file[MAX_PATH];
     RECT rc;
     HWND still;                           // last frame, behind the icons: what is seen while there is no player
     DWORD pos;                            // where to go on, in ms
     Command cmd;                          // last command for the player
     bool want;                            // it should be moving
     bool painted;                         // it has shown something: there is a picture to freeze
-    bool broken;                          // its video cannot be played
+    bool broken;                          // its video could not be played: try again next time it comes into view
 };
 static Monitor g_mon[kMaxMonitors];
 static int     g_count;
@@ -83,6 +82,10 @@ static int VisiblePercent(const RECT& monitor) {
 }
 
 // ---------------------------------------------------------------- Player
+static void RetryLater() {                // each time later, up to a minute
+    g_backoff = true;
+    SetTimer(g_wnd, TM_RETRY, 1000u << (g_failures < 6 ? g_failures++ : 6), nullptr);
+}
 static void StartPlayer() {
     wchar_t exe[MAX_PATH];
     static wchar_t cmd[kMaxMonitors * (MAX_PATH + 40) + MAX_PATH + 40];
@@ -102,6 +105,7 @@ static void StartPlayer() {
     PROCESS_INFORMATION pi;
     if (!CreateProcessW(exe, cmd, nullptr, nullptr, g_log != nullptr, 0, nullptr, nullptr, &si, &pi)) {
         Log("player not started: error %lu", GetLastError());
+        RetryLater();
         return;
     }
     CloseHandle(pi.hThread);
@@ -111,17 +115,29 @@ static void StartPlayer() {
 }
 static void Send(int i, Command cmd) {
     if (g_mon[i].cmd == cmd || !g_playerWnd) return;         // the player asks for the state when it is ready
+    if (cmd == CMD_HOLD && g_mon[i].cmd == CMD_STOP) return; // it failed: there is nothing to hold
     g_mon[i].cmd = cmd;
     PostMessageW(g_playerWnd, WM_PLAYER_CMD, i, cmd);
 }
+static void KillPlayer() {                // without waiting: it has nothing to save, and Explorer would wait too
+    KillTimer(g_wnd, TM_RETRY);
+    g_backoff = false;
+    if (!g_player) return;
+    TerminateProcess(g_player, 0);
+    CloseHandle(g_player);
+    g_player = nullptr; g_playerWnd = nullptr;
+}
 static void PlayerReady(HWND commands) {
+    DWORD pid = 0;
+    GetWindowThreadProcessId(commands, &pid);
+    if (!g_player || pid != GetProcessId(g_player)) return;  // a previous one
     g_playerWnd = commands;
     bool needed = false;
     for (int i = 0; i < g_count; i++) {
         g_mon[i].cmd = CMD_STOP;
         if (g_mon[i].want) { needed = true; Send(i, CMD_RUN); }
     }
-    if (!needed) PostMessageW(commands, WM_CLOSE, 0, 0);     // everything was covered while it was starting
+    if (!needed) KillPlayer();            // everything was covered while it was starting
 }
 static void PlayerGone() {
     DWORD code = 1;
@@ -131,29 +147,23 @@ static void PlayerGone() {
     for (int i = 0; i < g_count; i++) g_mon[i].cmd = CMD_STOP;
     Log("player gone, code %lu", code);
     if (!code) { g_failures = 0; Check(); return; }          // it had nothing left to do
-    // A crash, or the graphics driver went away: try again, each time later.
+    // A crash, or the graphics driver went away.
     if (GetTickCount() - g_playerBorn > 60000) g_failures = 0;
-    g_backoff = true;
-    SetTimer(g_wnd, TM_RETRY, 1000u << (g_failures < 6 ? g_failures++ : 6), nullptr);
-}
-static void KillPlayer() {
-    KillTimer(g_wnd, TM_RETRY);
-    g_backoff = false;
-    if (!g_player) return;
-    if (g_playerWnd) PostMessageW(g_playerWnd, WM_CLOSE, 0, 0);
-    if (!g_playerWnd || WaitForSingleObject(g_player, 1000)) TerminateProcess(g_player, 0);
-    CloseHandle(g_player);
-    g_player = nullptr; g_playerWnd = nullptr;
+    RetryLater();
 }
 
 // ---------------------------------------------------------------- Decision
-static bool Wanted(const Monitor& m) {
-    if (m.broken || !m.still || g_locked || g_displayOff) return false;
-    if (g_saver && m.painted) return false;                  // a still picture is enough, once there is one
-    const int seen = VisiblePercent(m.rc);
-    return seen && seen >= static_cast<int>(g_threshold);
+static bool Wanted(Monitor& m) {
+    const int seen = g_locked || g_displayOff || !IsWindow(m.still) ? 0 : VisiblePercent(m.rc);      // Explorer takes it away when it ends
+    if (!seen || seen < static_cast<int>(g_threshold)) { m.broken = false; return false; }
+    return !m.broken && !(g_saver && m.painted);             // with the battery saver a still picture is enough, once there is one
+}
+static bool Orphaned() {                  // Explorer ended and took our windows with it
+    return g_count && !IsWindow(g_mon[0].still);
 }
 static void Check() {
+    // Explorer is back. Its TaskbarCreated message is not enough: after a crash it does not always come.
+    if (Orphaned() && FindWindowW(L"Progman", nullptr)) SetTimer(g_wnd, TM_REBUILD, 100, nullptr);
     bool start = false;
     for (int i = 0; i < g_count; i++) {
         Monitor& m = g_mon[i];
@@ -198,26 +208,31 @@ static void BackToTop() {
     }
     while (n--) SetWindowPos(ours[n], g_icons, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
 }
-static BOOL CALLBACK AddMonitor(HMONITOR h, HDC, LPRECT rc, LPARAM old) {
+static BOOL CALLBACK AddMonitor(HMONITOR h, HDC, LPRECT rc, LPARAM) {
     if (g_count == kMaxMonitors) return FALSE;
     Monitor m = {};
+    wchar_t id[128];
     DWORD cb = sizeof m.file;
-    if (!MonitorId(h, m.id) || RegGetValueW(HKEY_CURRENT_USER, kMonitorsKey, m.id, RRF_RT_REG_SZ, nullptr, m.file, &cb) || !m.file[0])
-        return TRUE;                      // no video: Windows' own wallpaper stays
+    if (!MonitorId(h, id) || RegGetValueW(HKEY_CURRENT_USER, kMonitorsKey, id, RRF_RT_REG_SZ, nullptr, m.file, &cb) || !m.file[0]
+        || m.file[lstrlenW(m.file) - 1] == L'\\') return TRUE;                   // no video, or a folder: Windows' own wallpaper stays
     m.rc = *rc;
     m.cmd = CMD_STOP;
-    for (const Monitor* o = reinterpret_cast<const Monitor*>(old); o->id[0]; o++)
-        if (!lstrcmpW(o->id, m.id) && !lstrcmpW(o->file, m.file)) m.pos = o->pos;
     g_mon[g_count++] = m;
     return TRUE;
 }
 static bool LayoutChanged() {             // also remembers the new one
-    static RECT last[16];
-    static struct { RECT rc[16]; int n; } now;
-    now = {};
-    EnumDisplayMonitors(nullptr, nullptr, [](HMONITOR, HDC, LPRECT r, LPARAM) -> BOOL { if (now.n < 16) now.rc[now.n++] = *r; return TRUE; }, 0);
-    const bool changed = memcmp(last, now.rc, sizeof last);
-    memcpy(last, now.rc, sizeof last);
+    static struct Place { RECT rc; wchar_t id[128]; } last[kMaxMonitors], now[kMaxMonitors];
+    static int n;
+    n = 0;
+    memset(now, 0, sizeof now);
+    EnumDisplayMonitors(nullptr, nullptr, [](HMONITOR h, HDC, LPRECT rc, LPARAM) -> BOOL {
+        if (n == kMaxMonitors) return FALSE;
+        now[n].rc = *rc;
+        MonitorId(h, now[n++].id);
+        return TRUE;
+    }, 0);
+    const bool changed = memcmp(last, now, sizeof last);
+    memcpy(last, now, sizeof last);
     return changed;
 }
 // Start from scratch: at the beginning, when Explorer restarts and when monitors change.
@@ -228,12 +243,9 @@ static void Rebuild() {
         if (g_mon[i].still) DestroyWindow(g_mon[i].still);
         KillTimer(g_wnd, TM_HOLD + i); KillTimer(g_wnd, TM_STOP + i);
     }
-    static Monitor old[kMaxMonitors + 1];
-    memcpy(old, g_mon, sizeof g_mon);
-    for (int i = g_count; i <= kMaxMonitors; i++) old[i].id[0] = 0;
     g_count = 0; g_failures = 0;
     g_threshold = RegRead(kAppKey, L"Threshold", 10);
-    EnumDisplayMonitors(nullptr, nullptr, AddMonitor, reinterpret_cast<LPARAM>(old));
+    EnumDisplayMonitors(nullptr, nullptr, AddMonitor, 0);
     if (g_count && !FindDesktop()) {            // Explorer is still starting
         Log("no desktop yet");
         g_count = 0;
@@ -256,7 +268,9 @@ static void Rebuild() {
 
 // ---------------------------------------------------------------- Events
 static void CALLBACK OnWinEvent(HWINEVENTHOOK, DWORD ev, HWND hwnd, LONG obj, LONG child, DWORD, DWORD);
-static void HookForeground() {            // moves and sizes, only of the active program: no noise from the rest
+// Moves and sizes, only of the active program: listening to all of them brings an event for every step of the mouse.
+// shortcut: a window that another program moves in the background is noticed at the next event of any kind, until somebody needs more.
+static void HookForeground() {
     DWORD pid = 0, tid = GetWindowThreadProcessId(GetForegroundWindow(), &pid);
     if (tid == g_fgThread) return;
     g_fgThread = tid;
@@ -288,12 +302,14 @@ static void OnPowerSetting(const POWERBROADCAST_SETTING* s) {
 }
 
 static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
-    const int i = static_cast<int>(wp);
+    Monitor* m = nullptr;                 // the one a message of the player is about
+    for (int i = 0; msg >= WM_PLAYER_FIRST && msg <= WM_PLAYER_FAILED && i < g_count; i++)
+        if (static_cast<DWORD>(reinterpret_cast<ULONG_PTR>(g_mon[i].still)) == static_cast<DWORD>(wp)) m = &g_mon[i];
     switch (msg) {
     case WM_TIMER:
         KillTimer(h, wp);
         if (wp == TM_SETTLE) Check();
-        else if (wp == TM_REBUILD) { if (LayoutChanged() || !g_count) Rebuild(); }       // not for a new refresh rate
+        else if (wp == TM_REBUILD) { if (LayoutChanged() || !g_count || Orphaned()) Rebuild(); }       // not for a new refresh rate
         else if (wp == TM_RETRY) { g_backoff = false; Check(); }
         else if (wp >= TM_STOP) Send(static_cast<int>(wp - TM_STOP), CMD_STOP);
         else if (wp >= TM_HOLD) {
@@ -305,21 +321,22 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         PlayerReady(reinterpret_cast<HWND>(wp));
         return 0;
     case WM_PLAYER_FIRST:
-        if (i >= g_count) return 0;
-        Log("monitor %d: first frame", i);
-        g_mon[i].painted = true;
+        if (!m) return 0;
+        Log("monitor %d: first frame", static_cast<int>(m - g_mon));
+        m->painted = true;
         if (g_saver) Check();
         return 0;
     case WM_PLAYER_STOPPED:
-        if (i >= g_count) return 0;
-        g_mon[i].pos = static_cast<DWORD>(lp);
-        SetLayeredWindowAttributes(g_mon[i].still, 0, 255, LWA_ALPHA);
-        Log("monitor %d: stopped at %lu ms", i, g_mon[i].pos);
+        if (!m) return 0;
+        m->pos = static_cast<DWORD>(lp);
+        SetLayeredWindowAttributes(m->still, 0, 255, LWA_ALPHA);
+        Log("monitor %d: stopped at %lu ms", static_cast<int>(m - g_mon), m->pos);
         return 0;
     case WM_PLAYER_FAILED:
-        if (i >= g_count) return 0;
-        Log("monitor %d: cannot play it, %08lx", i, static_cast<DWORD>(lp));
-        g_mon[i].broken = true;
+        if (!m) return 0;
+        Log("monitor %d: cannot play it, %08lx", static_cast<int>(m - g_mon), static_cast<DWORD>(lp));
+        m->broken = true;
+        m->cmd = CMD_STOP;
         Check();
         return 0;
     case WM_DISPLAYCHANGE:                // resolution or monitors; several in a row
@@ -335,33 +352,28 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_POWERBROADCAST:
         if (wp == PBT_POWERSETTINGCHANGE) OnPowerSetting(reinterpret_cast<const POWERBROADCAST_SETTING*>(lp));
         return TRUE;
-    case WM_QUERYENDSESSION:
-        return TRUE;
     case WM_ENDSESSION:
         if (wp) DestroyWindow(h);
         return 0;
     case WM_DESTROY:                      // the still windows go with this process and Windows' wallpaper is there again
-        KillPlayer();
+        if (g_player) TerminateProcess(g_player, 0);
         for (int k = 0; k < g_count; k++) if (g_mon[k].still) DestroyWindow(g_mon[k].still);
         PostQuitMessage(0);
         return 0;
     }
-    if (msg == g_taskbarCreated && msg) { // Explorer has started again and took our windows with it
+    if (msg == g_taskbarCreated && msg) {
         Log("TaskbarCreated");
-        Rebuild();
+        Check();
         return 0;
     }
     return DefWindowProcW(h, msg, wp, lp);
 }
 
-static void OpenLog() {                   // to the redirected output, or to a console of its own
-    g_log = GetStdHandle(STD_OUTPUT_HANDLE);
-    const DWORD type = g_log ? GetFileType(g_log) : FILE_TYPE_UNKNOWN;
-    if (type != FILE_TYPE_DISK && type != FILE_TYPE_PIPE) {
-        AllocConsole();
-        g_log = CreateFileW(L"CONOUT$", GENERIC_WRITE, FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
-    }
-    SetHandleInformation(g_log, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
+static void OpenLog() {                   // only to a file or a pipe: a console stops the program while text is selected
+    const HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
+    const DWORD type = out ? GetFileType(out) : FILE_TYPE_UNKNOWN;
+    if (type == FILE_TYPE_DISK || type == FILE_TYPE_PIPE) g_log = out;
+    if (g_log) SetHandleInformation(g_log, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
 }
 static int CloseRunning() {               // --exit: 0 if nothing is left running
     const HWND w = FindWindowW(APP, nullptr);
@@ -375,7 +387,9 @@ static int CloseRunning() {               // --exit: 0 if nothing is left runnin
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR args, int) {
     if (wcsstr(args, L"--exit")) return CloseRunning();
     const HANDLE mutex = CreateMutexW(nullptr, FALSE, L"Local\\" APP);
-    if (WaitForSingleObject(mutex, 0) == WAIT_TIMEOUT) return 0;                  // already running
+    const DWORD free = WaitForSingleObject(mutex, 0);
+    if (free != WAIT_OBJECT_0 && free != WAIT_ABANDONED) return 0;                // already running, perhaps as administrator
+    SetErrorMode(SEM_FAILCRITICALERRORS); // the player inherits it: no message box if Windows has no Media Foundation (N editions)
     if (wcsstr(args, L"--debug")) OpenLog();
 
     g_taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
@@ -407,7 +421,11 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR args, int) {
         const DWORD r = MsgWaitForMultipleObjects(g_player != nullptr, &g_player, FALSE, INFINITE, QS_ALLINPUT);
         MSG m;
         while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) {
-            if (m.message == WM_QUIT) { ReleaseMutex(mutex); return 0; }
+            if (m.message == WM_QUIT) {
+                if (g_player) WaitForSingleObject(g_player, 3000);               // our windows are gone, so nobody else waits
+                ReleaseMutex(mutex);
+                return 0;
+            }
             DispatchMessageW(&m);
         }
         if (g_player && r == WAIT_OBJECT_0 && !WaitForSingleObject(g_player, 0)) PlayerGone();   // after its last messages

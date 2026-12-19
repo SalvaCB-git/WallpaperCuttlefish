@@ -14,7 +14,6 @@
 #include <wrl/client.h>
 using Microsoft::WRL::ComPtr;
 
-constexpr int   kMaxMonitors = 8;
 constexpr DWORD kVideo = MF_SOURCE_READER_FIRST_VIDEO_STREAM;
 
 static HWND   g_resident;
@@ -37,7 +36,7 @@ static void ExitIfDeviceLost() {
 
 // ---------------------------------------------------------------- One monitor
 struct Screen {
-    int index;
+    int index;                            // for the log
     HWND still, wnd;                      // the resident's picture and, on top of it, the video
     const wchar_t* file;
     LONGLONG pos;                         // in 100 ns, like Media Foundation
@@ -52,7 +51,7 @@ struct Screen {
 
     UINT width, height;                   // of the monitor
     UINT32 videoWidth, videoHeight;
-    LONGLONG time;                        // of the current frame
+    LONGLONG time, lasts;                 // of the current frame
     bool looped;
     ComPtr<ID3D11DeviceContext> context;
     ComPtr<IMFSourceReader> reader;
@@ -133,7 +132,7 @@ HRESULT Screen::Open() {
     if (pos) {
         PROPVARIANT at = {};
         at.vt = VT_I8; at.hVal.QuadPart = pos;
-        TRY(reader->SetCurrentPosition(GUID{}, at));
+        if (FAILED(reader->SetCurrentPosition(GUID{}, at))) pos = 0;             // the file is now another one, and shorter
     }
     do TRY(Read()); while (time + 50000 < pos && !looped);   // the reader goes back to a key frame: up to the exact one
     looped = false;
@@ -150,7 +149,10 @@ HRESULT Screen::Read() {                  // the next frame; after the last one,
             const PROPVARIANT start = [] { PROPVARIANT v = {}; v.vt = VT_I8; return v; }();
             TRY(reader->SetCurrentPosition(GUID{}, start));
             looped = true;
-        } else if (sample) return S_OK;
+        } else if (sample) {
+            if (FAILED(sample->GetSampleDuration(&lasts))) lasts = 333333;
+            return S_OK;
+        }
     }
 }
 
@@ -206,10 +208,10 @@ HRESULT Screen::Play() {
     TRY(Draw(nullptr));
     TRY(swap->Present(0, 0));
     TRY(dcomp->Commit());
-    PostMessageW(g_resident, WM_PLAYER_FIRST, index, 0);
+    PostMessageW(g_resident, WM_PLAYER_FIRST, reinterpret_cast<WPARAM>(still), 0);
     const HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
     double start = Now() - time / 1e4;    // when the frame 0 was due
-    LONGLONG shown = time, lasts = 333333;                   // how long a frame is on screen
+    LONGLONG shown = time;
     unsigned frames = 1, late = 0;
     HRESULT hr = S_OK;
     while (cmd != CMD_STOP) {
@@ -219,11 +221,10 @@ HRESULT Screen::Play() {
             continue;
         }
         const double before = Now();
-        const LONGLONG previous = time;
+        const LONGLONG previous = time, stays = lasts;
         if (FAILED(hr = Read())) break;
-        if (looped) { looped = false; start = before + (lasts - time) / 1e4; }               // the last frame has its turn too
+        if (looped) { looped = false; start = before + (stays - time) / 1e4; }               // the last frame has its turn too
         else if (time < previous) { hr = MF_E_INVALID_TIMESTAMP; break; }
-        else lasts = time - previous;
         const double wait = start + time / 1e4 - Now();
         if (wait > 0) {
             LARGE_INTEGER due;
@@ -231,16 +232,19 @@ HRESULT Screen::Play() {
             SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE);
             WaitForSingleObject(timer, INFINITE);
         } else if (++late && wait < -200) start = Now() - time / 1e4;                        // asleep, or a slow disk: go on from here
+        const double due = Now();
         if (FAILED(hr = Draw(nullptr)) || FAILED(hr = swap->Present(0, 0))) break;
+        // shortcut: seen once after Explorer was killed twice in a row, cause unknown. Look here if a video crawls.
+        if (Now() - due > 300) Log("monitor %d: stalled %.0f ms while drawing", index, Now() - due);
         shown = time; frames++;
     }
     CloseHandle(timer);
     if (FAILED(hr)) return hr;
     Log("monitor %d: %u frames, %u late", index, frames, late);
     pos = shown;
-    TRY(PaintStill());
+    if (FAILED(PaintStill())) return S_OK;                   // there is no picture to show, but nothing wrong with the video
     DWORD_PTR ignored;
-    SendMessageTimeoutW(g_resident, WM_PLAYER_STOPPED, index, static_cast<LPARAM>(shown / 10000), SMTO_ABORTIFHUNG, 1000, &ignored);
+    SendMessageTimeoutW(g_resident, WM_PLAYER_STOPPED, reinterpret_cast<WPARAM>(still), static_cast<LPARAM>(shown / 10000), SMTO_ABORTIFHUNG, 1000, &ignored);
     Sleep(100);                           // the picture has to be on screen before the video goes away; DwmFlush only waits for one monitor
     return S_OK;
 }
@@ -252,7 +256,7 @@ static DWORD WINAPI PlayThread(void* p) {
     if (FAILED(hr)) {
         ExitIfDeviceLost();
         s.cmd = CMD_STOP;
-        PostMessageW(g_resident, WM_PLAYER_FAILED, s.index, hr);
+        PostMessageW(g_resident, WM_PLAYER_FAILED, reinterpret_cast<WPARAM>(s.still), hr);
     }
     // Everything this video was using. The device stays while there are others.
     s.processor.Reset(); s.sizes.Reset(); s.videoContext.Reset(); s.videoDevice.Reset();
@@ -291,7 +295,6 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         if (lp == CMD_RUN && !s.thread) StartThread(s);
         return 0;
     }
-    if (msg == WM_CLOSE) TerminateProcess(GetCurrentProcess(), 0);               // no time for anything else; Windows frees it all
     return DefWindowProcW(h, msg, wp, lp);
 }
 
