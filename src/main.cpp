@@ -2,12 +2,16 @@
 // One thread and no polling: it sleeps until a window event, the player or a timer wakes it up.
 // Its windows are children of Explorer's desktop, so Explorer shares its input queue: never block here for long.
 #include "common.h"
+#include "resource.h"
 #include <dwmapi.h>
+#include <shellapi.h>
 #include <initializer_list>
 
 constexpr UINT kSettleMs = 100;           // events come in bursts: look at once, and again when they settle
 constexpr UINT kHoldMs   = 250;           // out of view for this long: no more frames
 constexpr UINT kStopMs   = 5000;          // and for this long: no more memory
+constexpr int  kMaxRules = 32;
+enum : UINT { WM_TRAYICON = WM_APP + 1 };
 // GUID_CONSOLE_DISPLAY_STATE and GUID_POWER_SAVING_STATUS: MinGW cannot link them.
 constexpr GUID kDisplayState = {0x6fe69556, 0x704a, 0x47a0, {0x8f, 0x24, 0xc2, 0x8d, 0x93, 0x6f, 0xda, 0x47}};
 constexpr GUID kSaverStatus = {0xe00958c0, 0xc213, 0x4ace, {0xac, 0x77, 0xfe, 0xcc, 0xed, 0x2e, 0xee, 0xa5}};
@@ -16,6 +20,7 @@ enum : UINT_PTR { TM_SETTLE = 1, TM_REBUILD, TM_RETRY, TM_HOLD = 10, TM_STOP = 2
 
 struct Monitor {
     wchar_t file[MAX_PATH];
+    DWORD fit;
     RECT rc;
     HWND still;                           // last frame, behind the icons: what is seen while there is no player
     DWORD pos;                            // where to go on, in ms
@@ -30,7 +35,10 @@ static HWND    g_wnd, g_playerWnd;
 static HWND    g_desktop, g_icons;        // parent of our windows, and the window they go right behind
 static HANDLE  g_player;
 static HWINEVENTHOOK g_fgHook;
-static DWORD   g_fgThread, g_threshold, g_playerBorn;
+static DWORD   g_fgThread, g_playerBorn;
+static Settings g_set;
+static wchar_t g_rules[kMaxRules][64];    // programs that stop the movement while they are open
+static int     g_ruleCount;
 static UINT    g_taskbarCreated, g_failures;
 static bool    g_locked, g_displayOff, g_saver;
 static bool    g_backoff;                 // the player failed and the retry timer is running
@@ -89,16 +97,13 @@ static void RetryLater() {                // each time later, up to a minute
 static void StartPlayer() {
     wchar_t exe[MAX_PATH];
     static wchar_t cmd[kMaxMonitors * (MAX_PATH + 40) + MAX_PATH + 40];
-    DWORD n = GetModuleFileNameW(nullptr, exe, MAX_PATH);
-    while (n && exe[n - 1] != L'\\') n--;
-    if (!n || n + lstrlenW(APP L".Player.exe") >= MAX_PATH) return;
-    lstrcpyW(exe + n, APP L".Player.exe");
+    if (!Sibling(exe, APP L".Player.exe")) return;
     // Handles are 32-bit values. File names cannot have quotes.
     int len = wsprintfW(cmd, L"\"%s\" %u %d", exe, static_cast<unsigned>(reinterpret_cast<ULONG_PTR>(g_wnd)), g_log != nullptr);
     for (int i = 0; i < g_count; i++) {
         g_mon[i].cmd = CMD_STOP;
-        len += wsprintfW(cmd + len, L" %u %lu \"%s\"", static_cast<unsigned>(reinterpret_cast<ULONG_PTR>(g_mon[i].still)),
-                         g_mon[i].pos, g_mon[i].file);
+        len += wsprintfW(cmd + len, L" %u %lu %lu \"%s\"", static_cast<unsigned>(reinterpret_cast<ULONG_PTR>(g_mon[i].still)),
+                         g_mon[i].pos, g_mon[i].fit, g_mon[i].file);
     }
     STARTUPINFOW si = {}; si.cb = sizeof si;
     si.dwFlags = STARTF_USESTDHANDLES; si.hStdOutput = g_log;
@@ -153,10 +158,19 @@ static void PlayerGone() {
 }
 
 // ---------------------------------------------------------------- Decision
-static bool Wanted(Monitor& m) {
+static bool RuleActive() {                // one of those programs has a window, even minimized
+    if (!g_ruleCount) return false;
+    return !EnumWindows([](HWND h, LPARAM) -> BOOL {         // false, to stop looking, makes EnumWindows fail
+        wchar_t exe[MAX_PATH];
+        if (!IsWindowVisible(h) || !GetWindowTextLengthW(h) || !ExeName(h, exe)) return TRUE;
+        for (int i = 0; i < g_ruleCount; i++) if (!lstrcmpiW(exe, g_rules[i])) return FALSE;
+        return TRUE;
+    }, 0);
+}
+static bool Wanted(Monitor& m, bool frozen) {
     const int seen = g_locked || g_displayOff || !IsWindow(m.still) ? 0 : VisiblePercent(m.rc);      // Explorer takes it away when it ends
-    if (!seen || seen < static_cast<int>(g_threshold)) { m.broken = false; return false; }
-    return !m.broken && !(g_saver && m.painted);             // with the battery saver a still picture is enough, once there is one
+    if (!seen || seen < static_cast<int>(g_set.threshold)) { m.broken = false; return false; }
+    return !m.broken && !(frozen && m.painted);              // a still picture is enough, once there is one
 }
 static bool Orphaned() {                  // Explorer ended and took our windows with it
     return g_count && !IsWindow(g_mon[0].still);
@@ -165,9 +179,10 @@ static void Check() {
     // Explorer is back. Its TaskbarCreated message is not enough: after a crash it does not always come.
     if (Orphaned() && FindWindowW(L"Progman", nullptr)) SetTimer(g_wnd, TM_REBUILD, 100, nullptr);
     bool start = false;
+    const bool frozen = g_saver || g_set.paused || RuleActive();
     for (int i = 0; i < g_count; i++) {
         Monitor& m = g_mon[i];
-        const bool want = Wanted(m);
+        const bool want = Wanted(m, frozen);
         if (want) start = true;
         if (want == m.want) continue;
         m.want = want;
@@ -215,6 +230,7 @@ static BOOL CALLBACK AddMonitor(HMONITOR h, HDC, LPRECT rc, LPARAM) {
     DWORD cb = sizeof m.file;
     if (!MonitorId(h, id) || RegGetValueW(HKEY_CURRENT_USER, kMonitorsKey, id, RRF_RT_REG_SZ, nullptr, m.file, &cb) || !m.file[0]
         || m.file[lstrlenW(m.file) - 1] == L'\\') return TRUE;                   // no video, or a folder: Windows' own wallpaper stays
+    m.fit = RegRead(kFitKey, id, FIT_FILL);
     m.rc = *rc;
     m.cmd = CMD_STOP;
     g_mon[g_count++] = m;
@@ -244,7 +260,6 @@ static void Rebuild() {
         KillTimer(g_wnd, TM_HOLD + i); KillTimer(g_wnd, TM_STOP + i);
     }
     g_count = 0; g_failures = 0;
-    g_threshold = RegRead(kAppKey, L"Threshold", 10);
     EnumDisplayMonitors(nullptr, nullptr, AddMonitor, 0);
     if (g_count && !FindDesktop()) {            // Explorer is still starting
         Log("no desktop yet");
@@ -264,6 +279,82 @@ static void Rebuild() {
         Log("monitor %d: %ldx%ld at %ld,%ld still=%d %ls", i, r.right - r.left, r.bottom - r.top, m.rc.left, m.rc.top, m.still != nullptr, m.file);
     }
     Check();
+}
+
+// ---------------------------------------------------------------- Notification icon and settings
+static void TrayIcon(DWORD op) {          // NIM_MODIFY gives it the colour of the theme and the size of the taskbar's DPI
+    static bool there;
+    if (op != NIM_ADD && !there) return;
+    there = op != NIM_DELETE;
+    const HWND bar = FindWindowW(L"Shell_TrayWnd", nullptr);
+    const bool light = RegRead(L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", L"SystemUsesLightTheme", 0);
+    const int size = GetSystemMetricsForDpi(SM_CXSMICON, bar ? GetDpiForWindow(bar) : 96);
+    const HICON icon = static_cast<HICON>(LoadImageW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDI_TRAY + light), IMAGE_ICON, size, size, 0));
+    NOTIFYICONDATAW nid = {};
+    nid.cbSize = sizeof nid; nid.hWnd = g_wnd; nid.uID = 1;
+    nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+    nid.uCallbackMessage = WM_TRAYICON; nid.hIcon = icon;
+    lstrcpyW(nid.szTip, APP);
+    // shell32 takes a third of our memory and is needed for an instant: do not keep it.
+    const HMODULE shell = LoadLibraryExW(L"shell32.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    using Fn = BOOL(WINAPI*)(DWORD, PNOTIFYICONDATAW);
+    if (const Fn fn = reinterpret_cast<Fn>(reinterpret_cast<void*>(GetProcAddress(shell, "Shell_NotifyIconW")))) fn(op, &nid);
+    FreeLibrary(shell);
+    DestroyIcon(icon);                    // the taskbar keeps its own copy
+}
+static void OpenSettings() {
+    wchar_t exe[MAX_PATH];
+    if (!Sibling(exe, APP L".Settings.exe")) return;
+    STARTUPINFOW si = {}; si.cb = sizeof si;
+    PROCESS_INFORMATION pi;
+    if (!CreateProcessW(exe, nullptr, nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) return;
+    CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
+}
+static void LoadSettings() {
+    g_set.Load();
+    g_ruleCount = 0;
+    HKEY key;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, kRulesKey, 0, KEY_READ, &key)) return;
+    for (DWORD i = 0; g_ruleCount < kMaxRules; i++) {
+        DWORD n = 64;
+        const LSTATUS e = RegEnumValueW(key, i, g_rules[g_ruleCount], &n, nullptr, nullptr, nullptr, nullptr);
+        if (e == ERROR_NO_MORE_ITEMS) break;
+        if (!e) g_ruleCount++;
+    }
+    RegCloseKey(key);
+}
+static void Reload() {                    // the settings window or the menu wrote the registry
+    const DWORD tray = g_set.tray;
+    LoadSettings();
+    if (g_set.tray != tray) TrayIcon(g_set.tray ? NIM_ADD : NIM_DELETE);
+    static Monitor before[kMaxMonitors];  // only what comes from the registry is compared
+    const int count = g_count;
+    memcpy(before, g_mon, sizeof before);
+    g_count = 0;
+    EnumDisplayMonitors(nullptr, nullptr, AddMonitor, 0);
+    bool same = g_count == count;
+    for (int i = 0; same && i < count; i++)
+        same = !lstrcmpW(g_mon[i].file, before[i].file) && g_mon[i].fit == before[i].fit && EqualRect(&g_mon[i].rc, &before[i].rc);
+    memcpy(g_mon, before, sizeof before);
+    g_count = count;
+    if (same) Check();                    // other wallpapers do not blink for a threshold
+    else Rebuild();
+}
+static void TrayMenu() {
+    const HMENU menu = CreatePopupMenu();
+    for (UINT id : {IDS_MENU_SETTINGS, IDS_MENU_PAUSE, IDS_MENU_EXIT}) {
+        wchar_t text[64];
+        LoadStringW(nullptr, id, text, 64);
+        AppendMenuW(menu, id == IDS_MENU_PAUSE && g_set.paused ? MF_CHECKED : 0, id, text);
+    }
+    POINT p;
+    GetCursorPos(&p);
+    SetForegroundWindow(g_wnd);
+    const UINT cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY, p.x, p.y, 0, g_wnd, nullptr);
+    DestroyMenu(menu);
+    if (cmd == IDS_MENU_SETTINGS) OpenSettings();
+    else if (cmd == IDS_MENU_PAUSE) { RegWrite(kAppKey, L"Paused", !g_set.paused); Reload(); }
+    else if (cmd == IDS_MENU_EXIT) DestroyWindow(g_wnd);
 }
 
 // ---------------------------------------------------------------- Events
@@ -324,7 +415,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         if (!m) return 0;
         Log("monitor %d: first frame", static_cast<int>(m - g_mon));
         m->painted = true;
-        if (g_saver) Check();
+        Check();                          // it may have been needed only for the picture
         return 0;
     case WM_PLAYER_STOPPED:
         if (!m) return 0;
@@ -338,6 +429,16 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         m->broken = true;
         m->cmd = CMD_STOP;
         Check();
+        return 0;
+    case WM_TRAYICON:
+        if (LOWORD(lp) == WM_LBUTTONUP) OpenSettings();
+        else if (LOWORD(lp) == WM_RBUTTONUP) TrayMenu();
+        return 0;
+    case WM_RELOAD:
+        Reload();
+        return 0;
+    case WM_SETTINGCHANGE:
+        if (lp && !lstrcmpW(reinterpret_cast<const wchar_t*>(lp), L"ImmersiveColorSet")) TrayIcon(NIM_MODIFY);
         return 0;
     case WM_DISPLAYCHANGE:                // resolution or monitors; several in a row
         SetTimer(h, TM_REBUILD, 1000, nullptr);
@@ -355,7 +456,8 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_ENDSESSION:
         if (wp) DestroyWindow(h);
         return 0;
-    case WM_DESTROY:                      // the still windows go with this process and Windows' wallpaper is there again
+    case WM_DESTROY:                      // without our windows, Windows' wallpaper is there again
+        TrayIcon(NIM_DELETE);
         if (g_player) TerminateProcess(g_player, 0);
         for (int k = 0; k < g_count; k++) if (g_mon[k].still) DestroyWindow(g_mon[k].still);
         PostQuitMessage(0);
@@ -363,6 +465,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     }
     if (msg == g_taskbarCreated && msg) {
         Log("TaskbarCreated");
+        if (g_set.tray) TrayIcon(NIM_ADD);
         Check();
         return 0;
     }
@@ -375,20 +478,20 @@ static void OpenLog() {                   // only to a file or a pipe: a console
     if (type == FILE_TYPE_DISK || type == FILE_TYPE_PIPE) g_log = out;
     if (g_log) SetHandleInformation(g_log, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
 }
-static int CloseRunning() {               // --exit: 0 if nothing is left running
-    const HWND w = FindWindowW(APP, nullptr);
-    if (!w) return 0;
+static bool CloseAndWait(const wchar_t* cls) {               // false if it is still running
+    const HWND w = FindWindowW(cls, nullptr);
+    if (!w) return true;
     DWORD pid; GetWindowThreadProcessId(w, &pid);
     const HANDLE p = OpenProcess(SYNCHRONIZE, FALSE, pid);
     PostMessageW(w, WM_CLOSE, 0, 0);
-    return p && WaitForSingleObject(p, 5000) != WAIT_OBJECT_0;
+    return !p || WaitForSingleObject(p, 5000) == WAIT_OBJECT_0;
 }
 
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR args, int) {
-    if (wcsstr(args, L"--exit")) return CloseRunning();
+    if (wcsstr(args, L"--exit")) return !CloseAndWait(kSettingsClass) | !CloseAndWait(APP);      // the uninstaller needs both closed
     const HANDLE mutex = CreateMutexW(nullptr, FALSE, L"Local\\" APP);
     const DWORD free = WaitForSingleObject(mutex, 0);
-    if (free != WAIT_OBJECT_0 && free != WAIT_ABANDONED) return 0;                // already running, perhaps as administrator
+    if (free != WAIT_OBJECT_0 && free != WAIT_ABANDONED) { OpenSettings(); return 0; }           // already running: the way in without the icon
     SetErrorMode(SEM_FAILCRITICALERRORS); // the player inherits it: no message box if Windows has no Media Foundation (N editions)
     if (wcsstr(args, L"--debug")) OpenLog();
 
@@ -415,7 +518,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR args, int) {
     }
     RegisterPowerSettingNotification(g_wnd, &kDisplayState, DEVICE_NOTIFY_WINDOW_HANDLE);
     RegisterPowerSettingNotification(g_wnd, &kSaverStatus, DEVICE_NOTIFY_WINDOW_HANDLE);
+    LoadSettings();
     Rebuild();
+    if (g_set.tray) TrayIcon(NIM_ADD);
+    if (!g_count && !wcsstr(args, L"--startup")) OpenSettings();                  // the first time there is nothing to see
 
     for (;;) {
         const DWORD r = MsgWaitForMultipleObjects(g_player != nullptr, &g_player, FALSE, INFINITE, QS_ALLINPUT);

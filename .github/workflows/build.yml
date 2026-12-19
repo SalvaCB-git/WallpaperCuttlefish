@@ -1,0 +1,46 @@
+name: build
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install MinGW-w64
+        shell: pwsh
+        run: |
+          C:\msys64\usr\bin\pacman.exe -Sy --noconfirm --needed mingw-w64-x86_64-gcc
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          'C:\msys64\mingw64\bin' | Out-File $env:GITHUB_PATH -Append
+      - name: Check that the tag matches the version
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path src\version.h -Pattern '#define VERSION "(.+)"').Matches.Groups[1].Value
+          if ("v$version" -ne $env:GITHUB_REF_NAME) { throw "src/version.h says $version" }
+      - name: Build
+        shell: cmd
+        run: .\build.bat package
+      - uses: actions/upload-artifact@v4
+        with:
+          name: WallpaperCuttlefish
+          path: dist/
+  release:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: WallpaperCuttlefish
+          path: dist
+      - run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --title "WallpaperCuttlefish ${GITHUB_REF_NAME#v}" --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}

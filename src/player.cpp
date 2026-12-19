@@ -1,6 +1,6 @@
 // WallpaperCuttlefish player: one process for every monitor, one thread for each video. It exists only while there is
 // something to see; the resident starts it and gives the commands.
-//   WallpaperCuttlefish.Player.exe <resident window> <log 0|1> [<still window> <position in ms> <video>]...
+//   WallpaperCuttlefish.Player.exe <resident window> <log 0|1> [<still window> <position in ms> <fit> <video>]...
 #define INITGUID
 #include "common.h"
 #include <d3d11_4.h>
@@ -39,6 +39,7 @@ struct Screen {
     int index;                            // for the log
     HWND still, wnd;                      // the resident's picture and, on top of it, the video
     const wchar_t* file;
+    bool whole;                           // all of it with black bands, instead of cutting what does not fit
     LONGLONG pos;                         // in 100 ns, like Media Foundation
     HANDLE thread, wake;                  // wake: there is a new command
     volatile LONG cmd;
@@ -120,11 +121,17 @@ HRESULT Screen::Open() {
                                                   width, height, D3D11_VIDEO_USAGE_PLAYBACK_NORMAL};
     TRY(videoDevice->CreateVideoProcessorEnumerator(&c, &sizes));
     TRY(videoDevice->CreateVideoProcessor(sizes.Get(), 0, &processor));
-    RECT crop = {0, 0, static_cast<LONG>(videoWidth), static_cast<LONG>(videoHeight)};       // fills the monitor
-    const LONG w = MulDiv(videoHeight, width, height), h = MulDiv(videoWidth, height, width);
-    if (w < crop.right) { crop.left = (crop.right - w) / 2; crop.right = crop.left + w; }
-    else if (h < crop.bottom) { crop.top = (crop.bottom - h) / 2; crop.bottom = crop.top + h; }
-    videoContext->VideoProcessorSetStreamSourceRect(processor.Get(), 0, TRUE, &crop);
+    // The largest part of one rectangle with the shape of the other: of the video to fill the monitor, or of the monitor to see it all.
+    const auto shaped = [](LONG w, LONG h, LONG byW, LONG byH) {
+        RECT r = {0, 0, w, h};
+        const LONG fw = MulDiv(h, byW, byH), fh = MulDiv(w, byH, byW);
+        if (fw < w) { r.left = (w - fw) / 2; r.right = r.left + fw; }
+        else if (fh < h) { r.top = (h - fh) / 2; r.bottom = r.top + fh; }
+        return r;
+    };
+    const RECT part = whole ? shaped(width, height, videoWidth, videoHeight) : shaped(videoWidth, videoHeight, width, height);
+    if (whole) videoContext->VideoProcessorSetStreamDestRect(processor.Get(), 0, TRUE, &part);
+    else videoContext->VideoProcessorSetStreamSourceRect(processor.Get(), 0, TRUE, &part);
     videoContext->VideoProcessorSetStreamAutoProcessingMode(processor.Get(), 0, FALSE);      // no noise filters or the like
     videoContext->VideoProcessorSetStreamColorSpace1(processor.Get(), 0, DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709);
     videoContext->VideoProcessorSetOutputColorSpace1(processor.Get(), DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709);
@@ -315,12 +322,13 @@ int wmain(int argc, wchar_t** argv) {
     RegisterClassW(&wc);
     wc.lpfnWndProc = WndProc; wc.lpszClassName = APP L".Player";
     RegisterClassW(&wc);
-    for (int i = 3; i + 2 < argc && g_count < kMaxMonitors; i += 3) {
+    for (int i = 3; i + 3 < argc && g_count < kMaxMonitors; i += 4) {
         Screen& s = g_screens[g_count];
         s.index = g_count++;
         s.still = handle(argv[i]);
         s.pos = wcstoul(argv[i + 1], nullptr, 10) * 10000LL;
-        s.file = argv[i + 2];
+        s.whole = argv[i + 2][0] == L'0' + FIT_WHOLE;
+        s.file = argv[i + 3];
         s.cmd = CMD_STOP;
         s.wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
         // Same place and size as the still window, and just above it. This thread has to keep taking messages: Explorer

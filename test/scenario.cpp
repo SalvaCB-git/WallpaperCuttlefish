@@ -284,6 +284,19 @@ int wmain(int argc, wchar_t** argv) {
     Cover(last, false); Check(Moving(last), "moves again");
 
     ChangeWallpaper();
+    puts("paused by hand");
+    const auto reload = [] { SendMessageW(FindWindowW(APP, nullptr), WM_RELOAD, 0, 0); };
+    RegWrite(kAppKey, L"Paused", 1); reload(); Pump(6500);
+    const int still = Level(last); Pump(1000);
+    Check(still >= 0 && Level(last) == still && !Player(), "the last picture stays, and the player is gone");
+    RegWrite(kAppKey, L"Paused", 0); reload(); Pump(1200); Check(Moving(last), "goes on");
+    puts("rule for this program");
+    RegWrite(kRulesKey, L"scenario.exe", 1); reload(); Pump(600); Check(Moving(last), "without a window it changes nothing");
+    const HWND window = CreateWindowExW(WS_EX_NOACTIVATE, L"cover", L"scenario", WS_POPUP, g_rc[last].left, g_rc[last].top + 200, 50, 50, nullptr, nullptr, nullptr, nullptr);
+    ShowWindow(window, SW_SHOWNOACTIVATE); Pump(1200);
+    Check(Level(last) >= 0 && !Moving(last), "with one it freezes");
+    DestroyWindow(window); Pump(800); Check(Moving(last), "and without it, it goes on");
+    RegDeleteKeyValueW(HKEY_CURRENT_USER, kRulesKey, L"scenario.exe"); reload();
     puts("covered while the player starts");
     for (int i = 0; i < g_n; i++) Cover(i, true);
     Pump(6500);

@@ -1,3 +1,24 @@
+#pragma code_page(65001)
 #define FILE_NAME "WallpaperCuttlefish.exe"
 #include "version.rc"
+#include "resource.h"
+
+IDI_APP ICON "app.ico"
+IDI_TRAY ICON "tray-white.ico"
+IDI_TRAY+1 ICON "tray-black.ico"
 1 RT_MANIFEST "app.manifest"
+
+LANGUAGE LANG_ENGLISH, SUBLANG_ENGLISH_US
+STRINGTABLE
+BEGIN
+    IDS_MENU_SETTINGS "&Settings..."
+    IDS_MENU_PAUSE    "&Pause"
+    IDS_MENU_EXIT     "E&xit"
+END
+LANGUAGE LANG_SPANISH, SUBLANG_SPANISH_MODERN
+STRINGTABLE
+BEGIN
+    IDS_MENU_SETTINGS "&Ajustes..."
+    IDS_MENU_PAUSE    "&Pausar"
+    IDS_MENU_EXIT     "&Salir"
+END

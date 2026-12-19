@@ -1,0 +1,76 @@
+#pragma code_page(65001)
+#define FILE_NAME "WallpaperCuttlefish.Settings.exe"
+#include "version.rc"
+#include <commctrl.h>
+#include "resource.h"
+
+IDI_APP ICON "app.ico"
+1 RT_MANIFEST "settings.manifest"
+
+LANGUAGE LANG_ENGLISH, SUBLANG_ENGLISH_US
+#define T_WALLPAPERS "Wallpapers"
+#define T_MONITOR    "&Monitor"
+#define T_FIT        "&Fit"
+#define T_ADD        "&Add..."
+#define T_DELETE     "&Delete"
+#define T_PAUSE      "Pause"
+#define T_PAUSED     "&Pause: keep the picture still"
+#define T_THRESHOLD  "Freeze when &less than this is in view"
+#define T_GENERAL    "General"
+#define T_AUTOSTART  "Start with &Windows"
+#define T_TRAY       "Show the icon in the &notification area"
+#define T_RULES      "Freeze while any of these is &open"
+#define T_ADDRULE    "Add p&rogram"
+#define T_DELRULE    "Remo&ve"
+#define T_FOOTER     "Changes apply at once.   Version " VERSION
+#include "settings.dlg"
+STRINGTABLE
+BEGIN
+    IDS_FIT       "Fill, cutting the edges"
+    IDS_FIT+1     "Whole, with black bands"
+    IDS_NONE      "Windows' wallpaper"
+    IDS_MONITOR   "%d: %ld x %ld%s"
+    IDS_PRIMARY   " (main)"
+    IDS_FILTER    "Videos and GIFs|*.mp4;*.m4v;*.mov;*.mkv;*.webm;*.avi;*.wmv;*.gif|All files|*.*|"
+    IDS_CANCEL    "&Cancel"
+    IDS_ADD       "&Add..."
+    IDS_IMPORTING "Making a light copy..."
+    IDS_ADAPTING  "Adapting it to this monitor..."
+    IDS_FAILED    "It could not be converted (error %08lx). Is there room on the disk?"
+    IDS_NOCODEC   "Windows cannot read this video. The file may be damaged, or its decoder may be missing: HEVC and others are in the Microsoft Store."
+    IDS_DELETE    "Delete “%s” from the library? Your original file is not touched."
+END
+
+LANGUAGE LANG_SPANISH, SUBLANG_SPANISH_MODERN
+#define T_WALLPAPERS "Fondos"
+#define T_MONITOR    "&Monitor"
+#define T_FIT        "&Encaje"
+#define T_ADD        "&Añadir..."
+#define T_DELETE     "&Borrar"
+#define T_PAUSE      "Pausa"
+#define T_PAUSED     "&Pausar: dejar la imagen quieta"
+#define T_THRESHOLD  "Congelar si se ve menos de&l"
+#define T_GENERAL    "General"
+#define T_AUTOSTART  "Arrancar con &Windows"
+#define T_TRAY       "Mostrar el icono en el área de &notificación"
+#define T_RULES      "C&ongelar mientras esté abierto"
+#define T_ADDRULE    "Añadir p&rograma"
+#define T_DELRULE    "&Quitar"
+#define T_FOOTER     "Los cambios se aplican al momento.   Versión " VERSION
+#include "settings.dlg"
+STRINGTABLE
+BEGIN
+    IDS_FIT       "Rellenar, recortando"
+    IDS_FIT+1     "Entero, con bandas"
+    IDS_NONE      "Fondo de Windows"
+    IDS_MONITOR   "%d: %ld x %ld%s"
+    IDS_PRIMARY   " (principal)"
+    IDS_FILTER    "Vídeos y GIF|*.mp4;*.m4v;*.mov;*.mkv;*.webm;*.avi;*.wmv;*.gif|Todos los archivos|*.*|"
+    IDS_CANCEL    "&Cancelar"
+    IDS_ADD       "&Añadir..."
+    IDS_IMPORTING "Creando una copia ligera..."
+    IDS_ADAPTING  "Adaptándolo a este monitor..."
+    IDS_FAILED    "No se ha podido convertir (error %08lx). ¿Queda sitio en el disco?"
+    IDS_NOCODEC   "Windows no puede leer este vídeo. Puede estar dañado, o faltar su decodificador: el de HEVC y otros están en Microsoft Store."
+    IDS_DELETE    "¿Borrar «%s» de la biblioteca? Tu archivo original no se toca."
+END
