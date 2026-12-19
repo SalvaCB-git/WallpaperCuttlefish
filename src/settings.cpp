@@ -194,6 +194,8 @@ static void StartJob(int status) {        // g_job is ready, except temp: the fi
     for (int id : {IDC_LIBRARY, IDC_MONITOR, IDC_FIT, IDC_DELETE}) EnableWindow(Item(id), FALSE);
     g_worker = CreateThread(nullptr, 0, Work, nullptr, 0, nullptr);
 }
+static void FillMonitors();
+static void OnPick(int at);
 static void JobDone() {
     WaitForSingleObject(g_worker, INFINITE);
     CloseHandle(g_worker); g_worker = nullptr;
@@ -201,8 +203,11 @@ static void JobDone() {
     ShowWindow(Item(IDC_PROGRESS), SW_HIDE);
     SetDlgItemTextW(g_dlg, IDC_ADD, Text(IDS_ADD));
     if (SUCCEEDED(g_job.result)) Use(g_job.monitor, g_job.to);
+    FillMonitors();                       // one may have come or gone
     ShowLibrary();                        // thumbnails let other messages in: nothing is enabled until they are done
     for (int id : {IDC_LIBRARY, IDC_MONITOR, IDC_FIT}) EnableWindow(Item(id), TRUE);
+    const int at = ListView_GetNextItem(Item(IDC_LIBRARY), -1, LVNI_SELECTED);
+    if (SUCCEEDED(g_job.result) && at > 0) OnPick(at);       // a new video may still need a copy for a smaller monitor
     if (SUCCEEDED(g_job.result) || g_job.result == E_ABORT) return;
     wchar_t text[400];
     const bool unreadable = HRESULT_FACILITY(g_job.result) == 0xD;               // Media Foundation: no decoder, unknown format...
@@ -272,10 +277,16 @@ static void OnDelete() {
     wsprintfW(question, Text(IDS_DELETE), name);
     if (MessageBoxW(g_dlg, question, APP, MB_ICONQUESTION | MB_YESNO | MB_DEFBUTTON2) != IDYES) return;
     lstrcatW(name, L".mp4");
-    for (int i = 0; i < g_count; i++) {   // nobody may be playing it
-        wchar_t used[MAX_PATH];
-        UsedBy(g_mon[i].id, used);
-        if (!lstrcmpiW(FileName(used), name)) RegDeleteKeyValueW(HKEY_CURRENT_USER, kMonitorsKey, g_mon[i].id);
+    HKEY key;                             // nobody may be playing it, nor look for it when a monitor is connected again
+    if (!RegOpenKeyExW(HKEY_CURRENT_USER, kMonitorsKey, 0, KEY_READ | KEY_WRITE, &key)) {
+        for (DWORD i = 0;;) {
+            wchar_t id[128], used[MAX_PATH + 1] = {};                 // always with a final zero
+            DWORD n = 128, cb = sizeof used - sizeof *used;
+            const LSTATUS e = RegEnumValueW(key, i, id, &n, nullptr, nullptr, reinterpret_cast<BYTE*>(used), &cb);
+            if (e == ERROR_NO_MORE_ITEMS) break;
+            if (e || lstrcmpiW(FileName(used), name) || RegDeleteValueW(key, id)) i++;
+        }
+        RegCloseKey(key);
     }
     DWORD_PTR ignored;
     SendMessageTimeoutW(FindWindowW(APP, nullptr), WM_RELOAD, 0, 0, SMTO_ABORTIFHUNG, 2000, &ignored);
@@ -338,13 +349,13 @@ static void ShowRules(const wchar_t* select) {
     EnableWindow(Item(IDC_DELRULE), SendMessageW(list, LB_GETCURSEL, 0, 0) >= 0);
 }
 static void AddRule() {
-    wchar_t text[64];                     // the resident reads no longer names
-    int n = static_cast<int>(GetDlgItemTextW(g_dlg, IDC_EXE, text, 60));
+    wchar_t text[MAX_PATH + 4];
+    int n = static_cast<int>(GetDlgItemTextW(g_dlg, IDC_EXE, text, MAX_PATH));
     while (n && (text[n - 1] == L' ' || text[n - 1] == L'"')) text[--n] = 0;
     wchar_t* name = const_cast<wchar_t*>(FileName(text));    // a full path is fine too
     while (*name == L' ' || *name == L'"') name++;
     n = lstrlenW(name);
-    if (!n) { MessageBeep(MB_ICONWARNING); SetFocus(Item(IDC_EXE)); return; }
+    if (!n || n > 59) { MessageBeep(MB_ICONWARNING); SetFocus(Item(IDC_EXE)); return; }      // the resident reads no longer names
     if (n < 4 || lstrcmpiW(name + n - 4, L".exe")) lstrcatW(name, L".exe");
     RegWrite(kRulesKey, name, 1);
     Tell();
@@ -441,6 +452,22 @@ static LRESULT DrawCheck(const NMCUSTOMDRAW* cd) {
     return CDRF_SKIPDEFAULT;
 }
 
+// The theme hardly marks the chosen wallpaper: a frame around its picture.
+static LRESULT DrawChosen(const NMLVCUSTOMDRAW* cd) {
+    const int at = static_cast<int>(cd->nmcd.dwItemSpec);
+    switch (cd->nmcd.dwDrawStage) {
+    case CDDS_PREPAINT:     return CDRF_NOTIFYITEMDRAW;
+    case CDDS_ITEMPREPAINT: return ListView_GetItemState(cd->nmcd.hdr.hwndFrom, at, LVIS_SELECTED) ? CDRF_NOTIFYPOSTPAINT : CDRF_DODEFAULT;
+    case CDDS_ITEMPOSTPAINT: {
+        RECT r;
+        ListView_GetItemRect(cd->nmcd.hdr.hwndFrom, at, &r, LVIR_ICON);
+        InflateRect(&r, (g_thumb.cx - (r.right - r.left)) / 2, (g_thumb.cy - (r.bottom - r.top)) / 2);                // without the margins
+        for (int i = MulDiv(3, GetDpiForWindow(g_dlg), 96); i; i--, InflateRect(&r, -1, -1)) FrameRect(cd->nmcd.hdc, &r, GetSysColorBrush(COLOR_HIGHLIGHT));
+    }
+    }
+    return CDRF_DODEFAULT;
+}
+
 // ---------------------------------------------------------------- Dialog
 static void FillMonitors() {
     const LRESULT was = SendDlgItemMessageW(g_dlg, IDC_MONITOR, CB_GETCURSEL, 0, 0);
@@ -470,7 +497,7 @@ static void OnInit() {
     for (int i = 0; i < 2; i++) SendDlgItemMessageW(g_dlg, IDC_FIT, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(Text(IDS_FIT + i)));
     SendDlgItemMessageW(g_dlg, IDC_THRESHOLD, TBM_SETRANGE, TRUE, MAKELPARAM(0, 50));
     SendDlgItemMessageW(g_dlg, IDC_THRESHOLD, TBM_SETPAGESIZE, 0, 5);
-    SendDlgItemMessageW(g_dlg, IDC_EXE, CB_LIMITTEXT, 59, 0);
+    SendDlgItemMessageW(g_dlg, IDC_EXE, CB_LIMITTEXT, MAX_PATH - 1, 0);
     ListView_SetExtendedListViewStyle(Item(IDC_LIBRARY), LVS_EX_DOUBLEBUFFER);
     FillMonitors();
     ShowOptions();
@@ -520,6 +547,10 @@ static INT_PTR CALLBACK DlgProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         if (nm->idFrom == IDC_LIBRARY && nm->code == LVN_ITEMCHANGED) {
             const auto* c = reinterpret_cast<const NMLISTVIEW*>(lp);
             if (!g_filling && !g_worker && c->uNewState & LVIS_SELECTED && !(c->uOldState & LVIS_SELECTED)) OnPick(c->iItem);
+            return TRUE;
+        }
+        if (nm->idFrom == IDC_LIBRARY && nm->code == NM_CUSTOMDRAW) {
+            SetWindowLongPtrW(h, DWLP_MSGRESULT, DrawChosen(reinterpret_cast<const NMLVCUSTOMDRAW*>(lp)));
             return TRUE;
         }
         if (!g_dark || nm->code != NM_CUSTOMDRAW || nm->idFrom < IDC_AUTOSTART || nm->idFrom > IDC_PAUSED) return FALSE;

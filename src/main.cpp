@@ -176,7 +176,7 @@ static bool Orphaned() {                  // Explorer ended and took our windows
     return g_count && !IsWindow(g_mon[0].still);
 }
 static void Check() {
-    // Explorer is back. Its TaskbarCreated message is not enough: after a crash it does not always come.
+    // Explorer is back. Its TaskbarCreated message is too late for this: after a crash it has been seen to take half a minute.
     if (Orphaned() && FindWindowW(L"Progman", nullptr)) SetTimer(g_wnd, TM_REBUILD, 100, nullptr);
     bool start = false;
     const bool frozen = g_saver || g_set.paused || RuleActive();

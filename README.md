@@ -6,6 +6,8 @@
 
 Videos and GIFs as the wallpaper of Windows 11, for people who do not want to notice that they are there.
 
+<p align="center"><img src="docs/demo.gif" width="800" alt="Choosing one video and then another in the settings window while they play on the desktop behind it"></p>
+
 It is a small native program (C++ and Win32, no dependencies) built around one rule: **what you cannot see does not
 work**. As soon as your windows cover the wallpaper of a monitor, its video stops. When no video is in view, the program
 that plays them closes: the graphics card has nothing to do and the memory is free again.
@@ -118,3 +120,6 @@ To see what it is doing, run `WallpaperCuttlefish.exe --debug > log.txt`. `--exi
 ## License
 
 [MIT](LICENSE)
+
+The demo shows scenes of [Big Buck Bunny](https://peach.blender.org/), © Blender Foundation,
+[CC BY 3.0](https://creativecommons.org/licenses/by/3.0/).

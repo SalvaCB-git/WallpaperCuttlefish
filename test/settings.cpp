@@ -166,7 +166,7 @@ int wmain(int argc, wchar_t** argv) {
     DWORD cb = sizeof path; Check(!RegGetValueW(HKEY_CURRENT_USER, kRun, APP, RRF_RT_REG_SZ, nullptr, path, &cb) && wcsstr(path, L".exe\" --startup"), "start with Windows");
     Tick(IDC_AUTOSTART, false); Check(RegGetValueW(HKEY_CURRENT_USER, kRun, APP, RRF_RT_ANY, nullptr, nullptr, nullptr) == ERROR_FILE_NOT_FOUND, "do not start with Windows");
     if (before) Tick(IDC_AUTOSTART, true);
-    Send(IDC_EXE, WM_SETTEXT, 0, reinterpret_cast<LPARAM>(L"\"C:\\Some where\\editor\"")); SendMessageW(g_dlg, WM_COMMAND, IDC_ADDRULE, 0);
+    Send(IDC_EXE, WM_SETTEXT, 0, reinterpret_cast<LPARAM>(L"\"C:\\Some where\\so deep that a path like this one is longer than any name\\editor\"")); SendMessageW(g_dlg, WM_COMMAND, IDC_ADDRULE, 0);
     Check(RegRead(kRulesKey, L"editor.exe", 9) == 1 && Send(IDC_RULES, LB_GETCOUNT) == 1, "a rule, from a path in quotes");
     SendMessageW(g_dlg, WM_COMMAND, IDC_DELRULE, 0); Check(RegRead(kRulesKey, L"editor.exe", 9) == 9 && Send(IDC_RULES, LB_GETCOUNT) == 0, "rule removed");
 
@@ -178,6 +178,16 @@ int wmain(int argc, wchar_t** argv) {
     bool used = false; for (int i = 0; i < g_n; i++) { Wallpaper(i, path); used |= wcsstr(path, kName) != nullptr; }
     Check(!used, "and no monitor uses it"); Check(GetFileAttributesW(g_video) != INVALID_FILE_ATTRIBUTES, "the original is still there");
     Check(Send(IDC_LIBRARY, LVM_GETITEMCOUNT) == items, "the list is as before");
+
+    wsprintfW(path, L"C:\\gone\\%s.mp4", kName); RegSetKeyValueW(HKEY_CURRENT_USER, kMonitorsKey, L"unplugged", REG_SZ, path, sizeof path);
+    if (g_other >= 0 && (g_rc[g_other].right - g_rc[g_other].left) * (g_rc[g_other].bottom - g_rc[g_other].top) * 4 < 2560 * 1440 * 3) {
+        puts("add it to a smaller monitor");
+        Choose(IDC_MONITOR, g_other);
+        Check(PickFile(g_video), "file chosen");
+        Check(Until([&] { Wallpaper(g_other, path); return wcsstr(path, kName) && wcsstr(path, size) && Idle(); }, 60000), "it ends up with a copy of its size");
+        Command(IDC_DELETE); Until([] { return Popup() != nullptr; }); PostMessageW(Popup(), WM_COMMAND, IDYES, 0); Until([] { return !Popup(); }); Sleep(500);
+        Check(RegGetValueW(HKEY_CURRENT_USER, kMonitorsKey, L"unplugged", RRF_RT_ANY, nullptr, nullptr, nullptr) == ERROR_FILE_NOT_FOUND, "deleted for a monitor that is not connected too");
+    }
 
     puts("close in the middle of an import");
     Check(PickFile(g_video), "file chosen"); Until([] { return !Idle(); }); PostMessageW(g_dlg, WM_CLOSE, 0, 0);

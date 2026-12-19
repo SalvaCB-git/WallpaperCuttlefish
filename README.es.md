@@ -6,6 +6,8 @@
 
 Vídeos y GIF como fondo de escritorio de Windows 11, para quien no quiere notar que están ahí.
 
+<p align="center"><img src="docs/demo.gif" width="800" alt="Un vídeo y luego otro, elegidos en la ventana de ajustes y en marcha en el escritorio que hay detrás"></p>
+
 Es un programa nativo pequeño (C++ y Win32, sin dependencias) construido alrededor de una regla: **lo que no se ve no
 trabaja**. En cuanto tus ventanas tapan el fondo de un monitor, su vídeo se para. Si no hay ningún vídeo a la vista, el
 programa que los reproduce se cierra: la tarjeta gráfica no tiene nada que hacer y la memoria queda libre.
@@ -102,3 +104,6 @@ Los detalles para quien quiera tocar el código están en el [README en inglés]
 ## Licencia
 
 [MIT](LICENSE)
+
+La demostración muestra escenas de [Big Buck Bunny](https://peach.blender.org/), © Blender Foundation,
+[CC BY 3.0](https://creativecommons.org/licenses/by/3.0/deed.es).
