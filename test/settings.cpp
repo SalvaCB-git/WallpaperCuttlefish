@@ -189,6 +189,33 @@ int wmain(int argc, wchar_t** argv) {
         Check(RegGetValueW(HKEY_CURRENT_USER, kMonitorsKey, L"unplugged", RRF_RT_ANY, nullptr, nullptr, nullptr) == ERROR_FILE_NOT_FOUND, "deleted for a monitor that is not connected too");
     }
 
+    puts("several at once, one of them bad");
+    const auto pickThree = [&] {
+        wchar_t folder[MAX_PATH], names[3 * MAX_PATH];
+        Command(IDC_ADD); if (!Until([] { return Popup() && GetDlgItem(Popup(), cmb13); })) return false;
+        const HWND open = Popup(); Sleep(500);
+        GetTempPathW(MAX_PATH, folder); wsprintfW(names, L"\"cuttlefish two.mp4\" \"cuttlefish bad.mp4\" \"%s.mp4\"", kName);
+        for (const wchar_t* text : {const_cast<const wchar_t*>(folder), const_cast<const wchar_t*>(names)}) {      // first go to the folder
+            SendDlgItemMessageW(open, cmb13, WM_SETTEXT, 0, reinterpret_cast<LPARAM>(text)); PostMessageW(open, WM_COMMAND, IDOK, 0); Sleep(700); }
+        return Until([] { return !Popup() || !GetDlgItem(Popup(), cmb13); });
+    };
+    wchar_t second[MAX_PATH]; wsprintfW(second, L"%scuttlefish two.mp4", temp); CopyFileW(g_video, second, FALSE);
+    Choose(IDC_MONITOR, g_main);
+    Check(pickThree(), "files chosen");
+    Check(Until([] { return Popup() != nullptr; }, 60000), "it says which one was not added");
+    wchar_t said[600] = L""; EnumChildWindows(Popup(), [](HWND h, LPARAM p) -> BOOL { wchar_t t[600]; GetWindowTextW(h, t, 600); if (lstrlenW(t) > 20) lstrcpyW(reinterpret_cast<wchar_t*>(p), t); return TRUE; }, reinterpret_cast<LPARAM>(said));
+    Check(wcsstr(said, L"cuttlefish bad.mp4") && !wcsstr(said, L"two") && !wcsstr(said, kName), "and only that one");
+    PostMessageW(Popup(), WM_CLOSE, 0, 0); Until([] { return !Popup(); });
+    Check(Idle() && Exists(L"%s.mp4", kName) && Exists(L"cuttlefish two.mp4") && !Exists(L"~.mp4"), "the others are in the library");
+    Wallpaper(g_main, path); Check(wcsstr(path, L"cuttlefish two.mp4"), "the first one is on the desktop");
+    for (int k = 0; k < 2; k++) {
+        while (Send(IDC_LIBRARY, LVM_GETNEXTITEM, -1, LVNI_SELECTED) < 1) { Send(IDC_LIBRARY, WM_KEYDOWN, VK_RIGHT); Sleep(100); }
+        Command(IDC_DELETE); Until([] { return Popup() != nullptr; }); PostMessageW(Popup(), WM_COMMAND, IDYES, 0); Until([] { return !Popup(); }); Sleep(500);
+    }
+    Check(pickThree() && Until([] { return !Idle(); }), "again"); Command(IDC_ADD);
+    Check(Until(Idle) && !Popup() && !Exists(L"%s.mp4", kName) && !Exists(L"cuttlefish two.mp4") && !Exists(L"~.mp4"), "cancelling stops them all");
+    DeleteFileW(second);
+
     puts("close in the middle of an import");
     Check(PickFile(g_video), "file chosen"); Until([] { return !Idle(); }); PostMessageW(g_dlg, WM_CLOSE, 0, 0);
     Check(WaitForSingleObject(pi.hProcess, 8000) == WAIT_OBJECT_0, "it closes"); Check(!Exists(L"~.mp4") && !Exists(L"%s.mp4", kName), "it leaves nothing");

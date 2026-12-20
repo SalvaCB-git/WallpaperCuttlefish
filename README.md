@@ -47,9 +47,12 @@ Close Wallpaper Engine, Lively or any similar program first: they all want the s
 Open WallpaperCuttlefish, or click its icon in the notification area. Choose a monitor, press **Add** and pick a video or a
 GIF. Each monitor has its own wallpaper, or keeps the one from Windows.
 
+You can pick several files at once. They are added one after the other: the first one goes to the desktop and the rest wait in
+the library.
+
 Adding a video makes a light copy of it, with no sound, at the size of your monitor and in the format that the graphics card
-plays with the least effort. That is why it uses so little, also with a 4K video. One minute of 1440p at 60 fps takes about
-170 MB. Your original file is not touched, and you may move it or delete it afterwards.
+plays with the least effort. That is why it uses so little, also with a 4K video. One minute of 1440p at 60 fps usually
+takes up to 170 MB; very busy videos, like a sky full of moving stars, may take twice that or more. Your original file is not touched, and you may move it or delete it afterwards.
 
 | Setting | What it does |
 |---|---|

@@ -47,9 +47,12 @@ Antes, cierra Wallpaper Engine, Lively o cualquier programa parecido: todos quie
 Abre WallpaperCuttlefish o haz clic en su icono del área de notificación. Elige un monitor, pulsa **Añadir** y escoge un
 vídeo o un GIF. Cada monitor lleva su propio fondo, o conserva el de Windows.
 
+Puedes escoger varios archivos a la vez. Se añaden uno detrás de otro: el primero se pone en el escritorio y los demás
+esperan en la biblioteca.
+
 Al añadir un vídeo se crea una copia ligera, sin sonido, del tamaño de tu monitor y en el formato que menos esfuerzo le
-cuesta a la tarjeta gráfica. Por eso consume tan poco, también con un vídeo en 4K. Un minuto de 1440p a 60 fps ocupa unos
-170 MB. Tu archivo original no se toca, y después puedes moverlo o borrarlo.
+cuesta a la tarjeta gráfica. Por eso consume tan poco, también con un vídeo en 4K. Un minuto de 1440p a 60 fps suele
+ocupar hasta 170 MB; los vídeos muy cargados, como un cielo lleno de estrellas en movimiento, pueden ocupar el doble o más. Tu archivo original no se toca, y después puedes moverlo o borrarlo.
 
 | Ajuste | Qué hace |
 |---|---|

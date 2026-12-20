@@ -158,7 +158,10 @@ static void ShowLibrary() {
 }
 
 // ---------------------------------------------------------------- Importing, on a thread of its own
-static struct { wchar_t from[MAX_PATH], temp[MAX_PATH], to[MAX_PATH], monitor[128]; SIZE size; HRESULT result; } g_job;
+static struct { wchar_t from[MAX_PATH], temp[MAX_PATH], to[MAX_PATH], monitor[128]; SIZE size; bool use; HRESULT result; } g_job;
+constexpr DWORD kFilesMax = 32768;
+static wchar_t* g_files;                  // chosen to be added: what the file dialog wrote
+static struct { wchar_t monitor[128], failed[600]; const wchar_t* next = L""; int at, total; bool used; HRESULT why; } g_queue;
 static HANDLE g_worker;
 static volatile bool g_cancel;
 
@@ -179,6 +182,11 @@ static DWORD WINAPI Work(void*) {
     PostMessageW(g_dlg, WM_DONE, 0, 0);
     return 0;
 }
+static void NotAdded(const wchar_t* name, HRESULT why) {
+    const int n = lstrlenW(g_queue.failed), room = ARRAYSIZE(g_queue.failed) - n;
+    if (room > lstrlenW(name) + 2) wsprintfW(g_queue.failed + n, L"%s\n", name);
+    g_queue.why = why;
+}
 static void StartJob(int status) {        // g_job is ready, except temp: the file gets its name when it is complete
     lstrcpyW(g_job.temp, g_job.to);
     lstrcpyW(const_cast<wchar_t*>(FileName(g_job.temp)), L"~.mp4");
@@ -187,7 +195,10 @@ static void StartJob(int status) {        // g_job is ready, except temp: the fi
     const_cast<wchar_t*>(FileName(folder))[-1] = 0;
     SHCreateDirectoryExW(nullptr, folder, nullptr);
     g_cancel = false;
-    SetDlgItemTextW(g_dlg, IDC_STATUS, Text(status));
+    wchar_t text[200];
+    lstrcpyW(text, Text(status));
+    if (g_queue.total > 1) wsprintfW(text + lstrlenW(text), Text(IDS_QUEUE), g_queue.at, g_queue.total);
+    SetDlgItemTextW(g_dlg, IDC_STATUS, text);
     SendDlgItemMessageW(g_dlg, IDC_PROGRESS, PBM_SETPOS, 0, 0);
     ShowWindow(Item(IDC_PROGRESS), SW_SHOW);
     SetDlgItemTextW(g_dlg, IDC_ADD, Text(IDS_CANCEL));
@@ -196,49 +207,80 @@ static void StartJob(int status) {        // g_job is ready, except temp: the fi
 }
 static void FillMonitors();
 static void OnPick(int at);
+static void NextFile();
 static void JobDone() {
+    const bool ok = SUCCEEDED(g_job.result), used = ok && g_job.use;
+    if (used) { g_queue.used = true; Use(g_job.monitor, g_job.to); }
+    if (!ok && g_job.result != E_ABORT) NotAdded(FileName(g_job.from), g_job.result);
+    FillMonitors();                       // one may have come or gone
+    ShowLibrary();                        // thumbnails let other messages in: until they are done it still counts as working
     WaitForSingleObject(g_worker, INFINITE);
     CloseHandle(g_worker); g_worker = nullptr;
-    SetDlgItemTextW(g_dlg, IDC_STATUS, L"");
-    ShowWindow(Item(IDC_PROGRESS), SW_HIDE);
-    SetDlgItemTextW(g_dlg, IDC_ADD, Text(IDS_ADD));
-    if (SUCCEEDED(g_job.result)) Use(g_job.monitor, g_job.to);
-    FillMonitors();                       // one may have come or gone
-    ShowLibrary();                        // thumbnails let other messages in: nothing is enabled until they are done
-    for (int id : {IDC_LIBRARY, IDC_MONITOR, IDC_FIT}) EnableWindow(Item(id), TRUE);
+    if (g_cancel || g_job.result == E_ABORT) g_queue.next = L"";
     const int at = ListView_GetNextItem(Item(IDC_LIBRARY), -1, LVNI_SELECTED);
-    if (SUCCEEDED(g_job.result) && at > 0) OnPick(at);       // a new video may still need a copy for a smaller monitor
-    if (SUCCEEDED(g_job.result) || g_job.result == E_ABORT) return;
-    wchar_t text[400];
-    const bool unreadable = HRESULT_FACILITY(g_job.result) == 0xD;               // Media Foundation: no decoder, unknown format...
-    wsprintfW(text, Text(unreadable ? IDS_NOCODEC : IDS_FAILED), g_job.result);
-    MessageBoxW(g_dlg, text, APP, MB_ICONWARNING);
+    if (used && at > 0 && !g_cancel) OnPick(at);             // a new video may still need a copy for a smaller monitor
+    if (!g_worker) NextFile();
 }
-static void AddFile(const wchar_t* from) {
+static bool AddFile(const wchar_t* from) {
     wchar_t name[MAX_PATH], numbered[MAX_PATH + 8];
     lstrcpynW(g_job.from, from, MAX_PATH);
     lstrcpynW(name, FileName(from), MAX_PATH - 20);
     for (int n = lstrlenW(name) - 1; n > 0; n--) if (name[n] == L'.') { name[n] = 0; break; }
     for (int i = 1;; i++) {               // "Name", "Name 2"...
         wsprintfW(numbered, i == 1 ? L"%s.mp4" : L"%s %d.mp4", name, i);
-        if (!LibraryPath(g_job.to, L"", numbered)) { MessageBeep(MB_ICONWARNING); return; }
+        if (!LibraryPath(g_job.to, L"", numbered)) return false;
         if (GetFileAttributesW(g_job.to) == INVALID_FILE_ATTRIBUTES) break;
     }
     g_job.size = {};
     for (int i = 0; i < g_count; i++) if (g_mon[i].size.cx * g_mon[i].size.cy > g_job.size.cx * g_job.size.cy) g_job.size = g_mon[i].size;
-    lstrcpyW(g_job.monitor, Current().id);
+    lstrcpyW(g_job.monitor, g_queue.monitor);
+    g_job.use = !g_queue.used;            // only the first one goes to the desktop, the others wait in the library
     StartJob(IDS_IMPORTING);
+    return true;
+}
+static void NextFile() {                  // or, after the last one, back to normal
+    while (*g_queue.next) {
+        const wchar_t* name = g_queue.next;
+        wchar_t path[MAX_PATH] = L"";
+        g_queue.next += lstrlenW(name) + 1;
+        g_queue.at++;
+        if (g_queue.total == 1) lstrcpynW(path, name, MAX_PATH);
+        else if (lstrlenW(g_files) + lstrlenW(name) + 1 < MAX_PATH) wsprintfW(path, L"%s\\%s", g_files, name);
+        if (path[0] && AddFile(path)) return;
+        NotAdded(FileName(name), HRESULT_FROM_WIN32(ERROR_FILENAME_EXCED_RANGE));
+    }
+    g_queue.total = 0;
+    SetDlgItemTextW(g_dlg, IDC_STATUS, L"");
+    ShowWindow(Item(IDC_PROGRESS), SW_HIDE);
+    SetDlgItemTextW(g_dlg, IDC_ADD, Text(IDS_ADD));
+    for (int id : {IDC_LIBRARY, IDC_MONITOR, IDC_FIT}) EnableWindow(Item(id), TRUE);
+    EnableWindow(Item(IDC_DELETE), ListView_GetNextItem(Item(IDC_LIBRARY), -1, LVNI_SELECTED) > 0);
+    if (!g_queue.failed[0]) return;
+    wchar_t text[1025];                   // the most that wsprintf writes
+    const bool unreadable = HRESULT_FACILITY(g_queue.why) == 0xD;                // Media Foundation: no decoder, unknown format...
+    wsprintfW(text, Text(unreadable ? IDS_NOCODEC : IDS_FAILED), g_queue.failed, g_queue.why);
+    g_queue.failed[0] = 0;
+    MessageBoxW(g_dlg, text, APP, MB_ICONWARNING);
 }
 static void OnAdd() {
     if (g_worker) { g_cancel = true; return; }
-    wchar_t file[MAX_PATH] = L"", filter[300];
+    wchar_t filter[300];
     lstrcpyW(filter, Text(IDS_FILTER));
     for (wchar_t* c = filter; *c; c++) if (*c == L'|') *c = 0;                    // resources cannot hold zeros
     OPENFILENAMEW o = {};
+    if (!g_files && !(g_files = static_cast<wchar_t*>(malloc(kFilesMax * sizeof *g_files)))) return;
+    g_files[0] = 0;
     o.lStructSize = sizeof o; o.hwndOwner = g_dlg; o.lpstrFilter = filter;
-    o.lpstrFile = file; o.nMaxFile = MAX_PATH;
-    o.Flags = OFN_FILEMUSTEXIST | OFN_HIDEREADONLY | OFN_NOCHANGEDIR;
-    if (GetOpenFileNameW(&o)) AddFile(file);
+    o.lpstrFile = g_files; o.nMaxFile = kFilesMax;
+    o.Flags = OFN_EXPLORER | OFN_ALLOWMULTISELECT | OFN_FILEMUSTEXIST | OFN_HIDEREADONLY | OFN_NOCHANGEDIR;
+    if (!GetOpenFileNameW(&o)) return;
+    // One: its path. Several: the folder and then each name. Both end with an empty one.
+    const wchar_t* names = g_files + lstrlenW(g_files) + 1;
+    g_queue.next = *names ? names : g_files;
+    g_queue.total = 0; g_queue.at = 0; g_queue.used = false;
+    for (const wchar_t* n = g_queue.next; *n; n += lstrlenW(n) + 1) g_queue.total++;
+    lstrcpyW(g_queue.monitor, Current().id);
+    NextFile();
 }
 static void OnPick(int at) {
     const Monitor& m = Current();
@@ -260,7 +302,7 @@ static void OnPick(int at) {
     else if (GetFileAttributesW(smaller) != INVALID_FILE_ATTRIBUTES) Use(m.id, smaller);
     else {
         lstrcpyW(g_job.from, path); lstrcpyW(g_job.to, smaller); lstrcpyW(g_job.monitor, m.id);
-        g_job.size = m.size;
+        g_job.size = m.size; g_job.use = true;
         StartJob(IDS_ADAPTING);
     }
 }

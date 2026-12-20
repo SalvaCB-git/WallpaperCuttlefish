@@ -36,8 +36,9 @@ BEGIN
     IDS_ADD       "&Add..."
     IDS_IMPORTING "Making a light copy..."
     IDS_ADAPTING  "Adapting it to this monitor..."
-    IDS_FAILED    "It could not be converted (error %08lx). Is there room on the disk?"
-    IDS_NOCODEC   "Windows cannot read this video. The file may be damaged, or its decoder may be missing: HEVC and others are in the Microsoft Store."
+    IDS_QUEUE     "  (%d of %d)"
+    IDS_FAILED    "Not added:\n%s\nError %08lx. Is there room on the disk?"
+    IDS_NOCODEC   "Not added:\n%s\nIt may be damaged, or Windows may not have its decoder: HEVC and others are in the Microsoft Store."
     IDS_DELETE    "Delete “%s” from the library? Your original file is not touched."
 END
 
@@ -70,7 +71,8 @@ BEGIN
     IDS_ADD       "&Añadir..."
     IDS_IMPORTING "Creando una copia ligera..."
     IDS_ADAPTING  "Adaptándolo a este monitor..."
-    IDS_FAILED    "No se ha podido convertir (error %08lx). ¿Queda sitio en el disco?"
-    IDS_NOCODEC   "Windows no puede leer este vídeo. Puede estar dañado, o faltar su decodificador: el de HEVC y otros están en Microsoft Store."
+    IDS_QUEUE     "  (%d de %d)"
+    IDS_FAILED    "No se ha añadido:\n%s\nError %08lx. ¿Queda sitio en el disco?"
+    IDS_NOCODEC   "No se ha añadido:\n%s\nPuede estar dañado, o faltarle a Windows su decodificador: el de HEVC y otros están en Microsoft Store."
     IDS_DELETE    "¿Borrar «%s» de la biblioteca? Tu archivo original no se toca."
 END

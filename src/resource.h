@@ -36,3 +36,4 @@
 #define IDS_FAILED        28
 #define IDS_NOCODEC       29
 #define IDS_DELETE        30
+#define IDS_QUEUE         31
