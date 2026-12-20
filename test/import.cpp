@@ -53,7 +53,7 @@ static Facts Look(const wchar_t* file) {
 }
 static void Show(const Facts& f) { printf("         %ux%u, %d frames, %d key, %.2f s, steps of %.1f to %.1f ms\n", f.w, f.h, f.frames, f.keys, f.seconds, f.shortest * 1e3, f.longest * 1e3); }
 
-// Grey pictures, each for the time it is told.
+// Grey pictures, each for the time it is told. Black ones are noise instead.
 static void MakeVideo(const wchar_t* file, UINT w, UINT h, const int* ms, const BYTE* grey, int n) {
     ComPtr<IMFSinkWriter> s; ComPtr<IMFMediaType> o, i; DWORD st; LONGLONG at = 0;
     MFCreateSinkWriterFromURL(file, nullptr, nullptr, &s); MFCreateMediaType(&o); MFCreateMediaType(&i);
@@ -62,7 +62,9 @@ static void MakeVideo(const wchar_t* file, UINT w, UINT h, const int* ms, const 
     s->AddStream(o.Get(), &st); s->SetInputMediaType(st, i.Get(), nullptr); s->BeginWriting();
     for (int k = 0; k < n; k++) {
         ComPtr<IMFMediaBuffer> b; ComPtr<IMFSample> m; BYTE* p; const DWORD size = w * h * 3 / 2;
-        MFCreateMemoryBuffer(size, &b); b->Lock(&p, nullptr, nullptr); memset(p, grey[k], w * h); memset(p + w * h, 128, w * h / 2); b->Unlock(); b->SetCurrentLength(size);
+        MFCreateMemoryBuffer(size, &b); b->Lock(&p, nullptr, nullptr); memset(p, grey[k], w * h); memset(p + w * h, 128, w * h / 2);
+        if (!grey[k]) for (UINT x = 0; x < w * h; x++) p[x] = 16 + rand() % 220;
+        b->Unlock(); b->SetCurrentLength(size);
         MFCreateSample(&m); m->AddBuffer(b.Get()); m->SetSampleTime(at); m->SetSampleDuration(ms[k] * 10000LL); at += ms[k] * 10000LL; s->WriteSample(st, m.Get());
     }
     s->Finalize();
@@ -108,6 +110,10 @@ int wmain(int argc, wchar_t** argv) {
     Check(SUCCEEDED(Import(in, out, {1280, 1024}, Go)), "imported");
     f = Look(out); Show(f);
     Check(f.h == 1024 && f.w == 1820, "just enough to fill a monitor of another shape");
+    puts("video as busy as it gets"); { const BYTE noise[60] = {}; MakeVideo(in, 640, 360, ms, noise, 60); }
+    Check(SUCCEEDED(Import(in, out, {2560, 1440}, Go)), "imported");
+    WIN32_FILE_ATTRIBUTE_DATA d = {}; GetFileAttributesExW(out, GetFileExInfoStandard, &d);
+    printf("         %.1f Mb/s\n", d.nFileSizeLow * 8 / 2e6); Check(d.nFileSizeLow * 8 / 2e6 > 4, "it gets more than the 2 Mb/s of its size");
     puts("irregular video: 500 ms, 100 ms and 1400 ms"); { const int m[] = {500, 100, 1400}; const BYTE g[] = {50, 120, 200}; MakeVideo(in, 640, 360, m, g, 3); }
     Check(SUCCEEDED(Import(in, out, {1920, 1080}, Go)), "imported");
     f = Look(out); Show(f);

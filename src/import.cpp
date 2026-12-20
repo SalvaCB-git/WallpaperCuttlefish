@@ -69,9 +69,12 @@ struct Writer {
         TRY(sink->AddStream(out.Get(), &stream));
         TRY(MFCreateMediaType(&in));
         Describe(in.Get(), input, w, h, rate, per);
-        TRY(MFCreateAttributes(&encoder, 2));
+        TRY(MFCreateAttributes(&encoder, 4));
         encoder->SetUINT32(CODECAPI_AVEncMPVGOPSize, static_cast<UINT>(fps + 0.5));         // going on from a pause starts at a key frame: one a second
         encoder->SetUINT32(CODECAPI_AVEncMPVDefaultBPictureCount, 0);
+        // That rate is an average for ordinary videos. Very busy ones, like a sky full of moving stars, get as much as they need.
+        encoder->SetUINT32(CODECAPI_AVEncCommonRateControlMode, eAVEncCommonRateControlMode_UnconstrainedVBR);
+        encoder->SetUINT32(CODECAPI_AVEncVideoMaxQP, 20);
         TRY(sink->SetInputMediaType(stream, in.Get(), encoder.Get()));
         return sink->BeginWriting();
     }
