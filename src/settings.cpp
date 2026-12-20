@@ -18,6 +18,8 @@ constexpr wchar_t kRunKey[]      = L"Software\\Microsoft\\Windows\\CurrentVersio
 constexpr wchar_t kApprovedKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run";
 constexpr wchar_t kThemeKey[]    = L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize";
 constexpr COLORREF kDarkBack = RGB(32, 32, 32), kDarkField = RGB(43, 43, 43), kDarkText = RGB(255, 255, 255);
+// PKEY_Link_TargetParsingPath, missing in MinGW
+constexpr PROPERTYKEY kTarget = {{0xb9b4b3fc, 0x2b51, 0x4a42, {0xb5, 0xd8, 0x32, 0x41, 0x46, 0xaf, 0xcf, 0x25}}, 2};
 enum : UINT { WM_FONTS = WM_APP + 20, WM_PROGRESS, WM_DONE };
 
 struct Monitor { wchar_t id[128]; SIZE size; bool primary; };
@@ -414,12 +416,50 @@ static void RemoveRule() {
     SetFocus(Item(IDC_RULES));            // the button is about to be disabled
     ShowRules(nullptr);
 }
+static void Suggest(HWND combo, const wchar_t* path) {
+    const wchar_t* exe = FileName(path);
+    const int n = lstrlenW(exe);
+    for (auto* no : {L"unins", L"setup", APP, L"explorer.exe", L"TextInputHost.exe"})        // the last two are always open
+        if (!_wcsnicmp(exe, no, lstrlenW(no))) return;
+    if (n > 4 && n < 60 && !lstrcmpiW(exe + n - 4, L".exe") && SendMessageW(combo, CB_FINDSTRINGEXACT, -1, reinterpret_cast<LPARAM>(exe)) < 0)
+        SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(exe));
+}
 static BOOL CALLBACK ListApp(HWND w, LPARAM combo) {
     wchar_t exe[MAX_PATH];
-    if (IsWindowVisible(w) && GetWindowTextLengthW(w) && !GetWindow(w, GW_OWNER) && ExeName(w, exe)
-        && SendMessageW(reinterpret_cast<HWND>(combo), CB_FINDSTRINGEXACT, -1, reinterpret_cast<LPARAM>(exe)) < 0)
-        SendMessageW(reinterpret_cast<HWND>(combo), CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(exe));
+    if (IsWindowVisible(w) && GetWindowTextLengthW(w) && !GetWindow(w, GW_OWNER) && ExeName(w, exe))
+        Suggest(reinterpret_cast<HWND>(combo), exe);
     return TRUE;
+}
+static void ListInstalled(HWND combo) {
+    wchar_t path[MAX_PATH], windows[MAX_PATH];
+    HKEY key;                             // the games that Windows has seen. Undocumented: without it there are only fewer suggestions
+    if (!RegOpenKeyExW(HKEY_CURRENT_USER, L"System\\GameConfigStore\\Children", 0, KEY_READ, &key)) {
+        wchar_t id[64];
+        for (DWORD i = 0, n = 64; !RegEnumKeyExW(key, i, id, &n, nullptr, nullptr, nullptr, nullptr); i++, n = 64) {
+            DWORD cb = sizeof path;
+            if (!RegGetValueW(key, id, L"MatchedExeFullPath", RRF_RT_REG_SZ, nullptr, path, &cb)
+                && GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES) Suggest(combo, path);
+        }
+        RegCloseKey(key);
+    }
+    const int n = GetWindowsDirectoryW(windows, MAX_PATH);   // its own tools are not worth a rule
+    IShellItem *apps, *app;               // the same list as the Start menu
+    IEnumShellItems* all;
+    if (FAILED(SHGetKnownFolderItem(FOLDERID_AppsFolder, KF_FLAG_DEFAULT, nullptr, IID_PPV_ARGS(&apps)))) return;
+    if (SUCCEEDED(apps->BindToHandler(nullptr, BHID_EnumItems, IID_PPV_ARGS(&all)))) {
+        for (; all->Next(1, &app, nullptr) == S_OK; app->Release()) {
+            IShellItem2* item;
+            LPWSTR target;
+            if (FAILED(app->QueryInterface(IID_PPV_ARGS(&item)))) continue;
+            if (SUCCEEDED(item->GetString(kTarget, &target))) {
+                if (CompareStringOrdinal(target, std::min(n, lstrlenW(target)), windows, n, TRUE) != CSTR_EQUAL) Suggest(combo, target);
+                CoTaskMemFree(target);
+            }
+            item->Release();
+        }
+        all->Release();
+    }
+    apps->Release();
 }
 
 // ---------------------------------------------------------------- Look
@@ -565,6 +605,7 @@ static void OnCommand(int id, int code) {
         if (code != CBN_DROPDOWN) break;
         SendDlgItemMessageW(g_dlg, id, CB_RESETCONTENT, 0, 0);
         EnumWindows(ListApp, reinterpret_cast<LPARAM>(Item(id)));
+        ListInstalled(Item(id));
         break;
     case IDC_RULES:     if (code == LBN_SELCHANGE) EnableWindow(Item(IDC_DELRULE), TRUE); break;
     case IDC_ADDRULE:   AddRule(); break;

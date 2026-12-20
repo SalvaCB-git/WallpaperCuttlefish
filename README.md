@@ -59,7 +59,7 @@ takes up to 170 MB; very busy videos, like a sky full of moving stars, may take 
 | Fit | Fills the monitor, cutting the edges, or shows the whole video with black bands |
 | Pause | Keeps the picture still until you resume |
 | Freeze when less than this is in view | With only a strip of the wallpaper in view, the video stops. 10 % unless you change it |
-| Freeze while any of these is open | For the programs that need the whole computer: while one of them runs, everything stops |
+| Freeze while any of these is open | For the programs that need the whole computer: while one of them runs, everything stops. The list has what is open, what is installed and the games that Windows has seen |
 | Start with Windows | Opens with your session |
 | Show the icon | The notification area icon. If you hide it, open WallpaperCuttlefish again to see the settings |
 

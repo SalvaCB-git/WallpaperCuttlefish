@@ -59,7 +59,7 @@ ocupar hasta 170 MB; los vídeos muy cargados, como un cielo lleno de estrellas 
 | Encaje | Rellena el monitor recortando los bordes, o muestra el vídeo entero con bandas negras |
 | Pausar | Deja la imagen quieta hasta que lo quites |
 | Congelar si se ve menos de | Con solo una franja del fondo a la vista, el vídeo se para. Un 10 % si no lo cambias |
-| Congelar mientras esté abierto | Para los programas que necesitan todo el equipo: mientras uno de ellos esté abierto, todo se para |
+| Congelar mientras esté abierto | Para los programas que necesitan todo el equipo: mientras uno de ellos esté abierto, todo se para. La lista trae lo que tienes abierto, lo instalado y los juegos que Windows ha visto |
 | Arrancar con Windows | Se abre al iniciar sesión |
 | Mostrar el icono | El del área de notificación. Si lo ocultas, abre otra vez WallpaperCuttlefish para ver los ajustes |
 

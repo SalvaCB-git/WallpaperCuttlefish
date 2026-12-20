@@ -170,6 +170,9 @@ int wmain(int argc, wchar_t** argv) {
     Check(RegRead(kRulesKey, L"editor.exe", 9) == 1 && Send(IDC_RULES, LB_GETCOUNT) == 1, "a rule, from a path in quotes");
     SendMessageW(g_dlg, WM_COMMAND, IDC_DELRULE, 0); Check(RegRead(kRulesKey, L"editor.exe", 9) == 9 && Send(IDC_RULES, LB_GETCOUNT) == 0, "rule removed");
 
+    SendMessageW(g_dlg, WM_COMMAND, MAKEWPARAM(IDC_EXE, CBN_DROPDOWN), reinterpret_cast<LPARAM>(Item(IDC_EXE)));
+    const LRESULT offered = Send(IDC_EXE, CB_GETCOUNT); printf("         %d programs\n", static_cast<int>(offered)); Check(offered > 5, "programs that are installed, open or not");
+
     puts("delete");
     Command(IDC_DELETE); Check(Until([] { return Popup() != nullptr; }), "it asks"); PostMessageW(Popup(), WM_COMMAND, IDNO, 0); Until([] { return !Popup(); });
     Check(Exists(L"%s.mp4", kName), "no means no");

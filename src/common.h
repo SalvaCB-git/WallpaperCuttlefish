@@ -1,6 +1,7 @@
 // Names, settings and messages shared by the resident, the player and the settings window.
 #pragma once
 #include <windows.h>
+#include <tlhelp32.h>
 #include <stdio.h>
 #include "version.h"
 
@@ -56,13 +57,24 @@ inline bool Sibling(wchar_t (&path)[MAX_PATH], const wchar_t* file) {
     return true;
 }
 
+// The same for a process that does not let others look at it, as games with an anti-cheat may do. Slower.
+inline bool ListedName(DWORD pid, wchar_t (&name)[MAX_PATH]) {
+    PROCESSENTRY32W e = {}; e.dwSize = sizeof e;
+    const HANDLE all = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    bool found = false;
+    for (BOOL ok = Process32FirstW(all, &e); ok && !found; ok = Process32NextW(all, &e))
+        if (e.th32ProcessID == pid) { lstrcpyW(name, e.szExeFile); found = true; }
+    CloseHandle(all);
+    return found;
+}
+
 // File name of the program that owns a window. Store apps live inside ApplicationFrameHost.exe.
 inline bool ExeName(HWND hwnd, wchar_t (&name)[MAX_PATH]) {
     for (int frame = 0; frame < 2; frame++) {
         DWORD pid = 0, n = MAX_PATH;
         GetWindowThreadProcessId(hwnd, &pid);
         const HANDLE p = pid ? OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid) : nullptr;
-        if (!p) return false;
+        if (!p) return pid && ListedName(pid, name);
         wchar_t path[MAX_PATH];
         const bool ok = QueryFullProcessImageNameW(p, 0, path, &n);
         CloseHandle(p);
