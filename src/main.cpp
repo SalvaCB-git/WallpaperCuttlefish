@@ -202,7 +202,9 @@ static bool FindDesktop() {
     if (!progman) return false;
     const auto raised = [&] { return GetWindowLongPtrW(progman, GWL_EXSTYLE) & WS_EX_NOREDIRECTIONBITMAP; };
     DWORD_PTR ignored;
-    if (!raised()) SendMessageTimeoutW(progman, 0x052C, 0xD, 1, SMTO_ABORTIFHUNG, 1000, &ignored);
+    // When Windows' wallpaper is a still picture there is no WorkerW: the window of the icons paints it, in front of ours.
+    if (!raised() || !FindWindowExW(progman, nullptr, L"WorkerW", nullptr))
+        SendMessageTimeoutW(progman, 0x052C, 0xD, 1, SMTO_ABORTIFHUNG, 1000, &ignored);
     if (raised()) {
         g_desktop = progman;
         return (g_icons = FindWindowExW(progman, nullptr, L"SHELLDLL_DefView", nullptr));
